@@ -14,8 +14,6 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": "http://127.0.0.1:8000",
-      // Seeded listing images are served by the FastAPI static mount.
-      "/images": "http://127.0.0.1:8000",
     },
   },
 });

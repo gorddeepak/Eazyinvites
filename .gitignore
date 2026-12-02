@@ -1,13 +1,54 @@
+# Dependencies and virtual environments
 node_modules/
-.env
-# Claude Code local config
-.claude/
-
-# Python
+.venv/
 backend/.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
 
-# React/Vite build output
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+
+# Python caches and local build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 frontend/dist/
+.vite/
+
+# Logs and local reports
+*.log
+pytest-baseline.log
+coverage/
+htmlcov/
+test-results/
+
+# Development material kept outside the public repository
+docs/
+backend/tests/
+backend/scripts/
+backend/static/
+eazyinvite_brand_assets/
+demo_data/
+demo-data/
+listings images/
+listings-details.txt
+qa-screens/
+screens/
+screenshots/
+backups/
+
+# Local editor and agent state
+.claude/
+.cursor/
+.vscode/
+.idea/
+*.swp
+
+# Temporary and OS files
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db
