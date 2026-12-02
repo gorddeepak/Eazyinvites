@@ -43,6 +43,7 @@ CARD_PROJECTION = {
     "country": 1,
     "category": 1,
     "image.url": 1,
+    "images.url": 1,
 }
 # Chat cards also read the review reference array so Mira can report a rating
 # summary without a second search.
@@ -645,7 +646,6 @@ def _validate_chat_request(data) -> None:
     )
     if last.role != "user" or not has_text:
         raise HTTPException(status_code=422, detail="Please enter a message.")
-
 
 
 @router.post("/ai/generate-description", response_model=DescriptionResponse)

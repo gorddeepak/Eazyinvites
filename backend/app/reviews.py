@@ -8,7 +8,7 @@ from pymongo.errors import PyMongoError
 
 from .auth import get_current_user, require_trusted_origin
 from .database import get_database
-from .schemas import Owner, ReviewCreate, ReviewPublic, ReviewUpdate
+from .schemas import ReviewAuthor, ReviewCreate, ReviewPublic, ReviewUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def _listing_or_404(db: Database, listing_id: str) -> dict:
     return listing
 
 
-def _public_review(document: dict, usernames: dict) -> dict:
+def _public_review(document: dict, authors: dict) -> dict:
     # Historical reviews may be incomplete. Report missing or malformed values
     # as null rather than inventing a rating or comment.
     rating = document.get("rating")
@@ -43,9 +43,15 @@ def _public_review(document: dict, usernames: dict) -> dict:
     author = None
     author_id = document.get("author")
     if isinstance(author_id, ObjectId):
-        username = usernames.get(author_id)
+        author_document = authors.get(author_id) or {}
+        username = author_document.get("username")
         if isinstance(username, str):
-            author = Owner(id=str(author_id), username=username)
+            name = author_document.get("name")
+            author = ReviewAuthor(
+                id=str(author_id),
+                username=username,
+                name=name if isinstance(name, str) and name.strip() else None,
+            )
 
     created_at = document.get("createdAt")
     if isinstance(created_at, datetime):
@@ -119,10 +125,13 @@ def list_reviews(listing_id: str, db: Database = Depends(get_database)):
             for document in reviews.values()
             if isinstance(document.get("author"), ObjectId)
         }
-        usernames = {
-            user["_id"]: user.get("username")
+        authors = {
+            user["_id"]: {
+                "username": user.get("username"),
+                "name": user.get("name"),
+            }
             for user in db.users.find(
-                {"_id": {"$in": list(author_ids)}}, {"username": 1}
+                {"_id": {"$in": list(author_ids)}}, {"username": 1, "name": 1}
             )
         }
     except PyMongoError as exc:
@@ -131,7 +140,7 @@ def list_reviews(listing_id: str, db: Database = Depends(get_database)):
     # Follow the listing's reference order and skip references whose review no
     # longer exists.
     return [
-        _public_review(reviews[review_id], usernames)
+        _public_review(reviews[review_id], authors)
         for review_id in review_ids
         if review_id in reviews
     ]
@@ -174,7 +183,13 @@ def create_review(
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     return _public_review(
-        {"_id": result.inserted_id, **document}, {user["_id"]: user["username"]}
+        {"_id": result.inserted_id, **document},
+        {
+            user["_id"]: {
+                "username": user["username"],
+                "name": user.get("name"),
+            }
+        },
     )
 
 
@@ -196,7 +211,13 @@ def update_review(
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     return _public_review(
-        {**review, **updates}, {user["_id"]: user["username"]}
+        {**review, **updates},
+        {
+            user["_id"]: {
+                "username": user["username"],
+                "name": user.get("name"),
+            }
+        },
     )
 
 

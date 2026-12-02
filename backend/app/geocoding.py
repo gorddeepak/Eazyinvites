@@ -1,8 +1,7 @@
-"""MapTiler forward geocoding used by listing create/update.
+"""MapTiler forward geocoding for listing create/update.
 
-The original application turns a free-text location into a GeoJSON Point on
-create, and again only when the location changes during an edit. The browser
-never sends geometry; it renders the stored Point on the detail page.
+The server turns a free-text location into a GeoJSON Point; the browser never
+sends geometry.
 """
 
 from urllib.parse import quote

@@ -115,7 +115,7 @@ def get_current_user(
 
     try:
         user = db.users.find_one(
-            {"_id": user_id}, {"username": 1, "email": 1}
+            {"_id": user_id}, {"username": 1, "email": 1, "name": 1}
         )
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc

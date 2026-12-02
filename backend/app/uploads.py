@@ -7,6 +7,22 @@ from .schemas import ListingImage
 router = APIRouter(prefix="/uploads", tags=["uploads"])
 
 
+def read_validated_image(file: UploadFile) -> bytes:
+    """Read an uploaded image, enforcing the shared type and size limits.
+
+    Both the standalone upload route and the per-listing image route use this
+    helper so their limits cannot drift apart.
+    """
+    content = file.file.read(images.MAX_IMAGE_BYTES + 1)
+    if len(content) > images.MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
+    if images.image_format(content) is None:
+        raise HTTPException(
+            status_code=422, detail="Only PNG, JPEG and WebP images are supported"
+        )
+    return content
+
+
 @router.post("", response_model=ListingImage)
 def upload_listing_image(
     file: UploadFile = File(...),
@@ -14,13 +30,7 @@ def upload_listing_image(
     _origin: None = Depends(require_trusted_origin),
 ):
     """Store one listing image and return the fields saved on the listing."""
-    content = file.file.read(images.MAX_IMAGE_BYTES + 1)
-    if len(content) > images.MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
-    if images.image_format(content) is None:
-        raise HTTPException(
-            status_code=422, detail="Only PNG and JPEG images are supported"
-        )
+    content = read_validated_image(file)
 
     try:
         return images.upload_image(content)

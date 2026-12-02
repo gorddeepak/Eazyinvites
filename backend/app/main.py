@@ -1,18 +1,19 @@
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from pymongo.errors import PyMongoError
 from slowapi.errors import RateLimitExceeded
 
-from . import database
+from . import database, indexes
 from .ai import router as ai_router
 from .auth import limiter, router as auth_router
+from .availability import router as availability_router
 from .config import auth_allowed_origins, maptiler_api_key, validate_config
+from .guest_bookings import router as guest_bookings_router
+from .host import router as host_router
 from .listings import router as listings_router
 from .reviews import router as reviews_router
 from .uploads import router as uploads_router
@@ -93,6 +94,7 @@ class RequestBodyLimitMiddleware:
 async def lifespan(_app: FastAPI):
     validate_config()
     database.connect()
+    indexes.ensure_indexes()
     yield
     database.close()
 
@@ -114,10 +116,7 @@ def _validation_failed(_request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
-STATIC_IMAGES_DIR = Path(__file__).resolve().parents[1] / "static" / "images"
-
 app = FastAPI(title="EazyInvites API", version="0.6.0", lifespan=lifespan)
-app.mount("/images", StaticFiles(directory=STATIC_IMAGES_DIR), name="images")
 app.state.limiter = limiter
 app.add_middleware(RequestBodyLimitMiddleware, limits=AI_BODY_LIMITS)
 # Add CORS last so it wraps body-limit and error responses too. It also answers
@@ -133,6 +132,9 @@ app.add_middleware(
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded)
 app.add_exception_handler(RequestValidationError, _validation_failed)
 app.include_router(listings_router, prefix="/api")
+app.include_router(availability_router, prefix="/api")
+app.include_router(guest_bookings_router, prefix="/api")
+app.include_router(host_router, prefix="/api")
 app.include_router(ai_router, prefix="/api")
 app.include_router(reviews_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
