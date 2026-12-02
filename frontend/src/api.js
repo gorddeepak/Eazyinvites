@@ -17,6 +17,16 @@ function errorMessage(body, status) {
     return body.detail;
   }
 
+  // Booking conflicts arrive as {detail: {message, conflicts}}.
+  if (
+    body &&
+    body.detail &&
+    typeof body.detail === "object" &&
+    typeof body.detail.message === "string"
+  ) {
+    return body.detail.message;
+  }
+
   // FastAPI validation errors arrive as a list of {loc, msg, type}.
   if (body && Array.isArray(body.detail)) {
     const messages = body.detail
@@ -67,6 +77,8 @@ async function request(path, options = {}) {
 
     const error = new Error(errorMessage(body, response.status));
     error.status = response.status;
+    error.detail = body?.detail;
+    error.conflicts = body?.detail?.conflicts;
     throw error;
   }
 
@@ -93,6 +105,115 @@ export function getListing(listingId) {
   return request(`/listings/${encodeURIComponent(listingId)}`);
 }
 
+export function getListingAvailability(listingId, startDate, endDate) {
+  const params = new URLSearchParams({
+    start_date: startDate,
+    end_date: endDate,
+  });
+  return request(
+    `/listings/${encodeURIComponent(listingId)}/availability?${params.toString()}`,
+  );
+}
+
+export function createBooking(listingId, booking) {
+  return post(`/listings/${encodeURIComponent(listingId)}/bookings`, booking);
+}
+
+// Lifecycle endpoints take no body; ownership and the new status come from the
+// session and the stored record.
+export function acceptHostBooking(listingId, bookingId) {
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/bookings/${encodeURIComponent(bookingId)}/accept`,
+    { method: "POST" },
+  );
+}
+
+export function rejectHostBooking(listingId, bookingId) {
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/bookings/${encodeURIComponent(bookingId)}/reject`,
+    { method: "POST" },
+  );
+}
+
+export function cancelHostBooking(listingId, bookingId) {
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/bookings/${encodeURIComponent(bookingId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function cancelGuestBooking(bookingId) {
+  return request(`/bookings/${encodeURIComponent(bookingId)}/cancel`, {
+    method: "POST",
+  });
+}
+
+export function getMyBookings() {
+  return request("/bookings/me");
+}
+
+function queryString(params) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `?${text}` : "";
+}
+
+// Host dashboard. The browser supplies the auth cookie and Origin header;
+// ownership is always enforced by the backend.
+export function getHostListings() {
+  return request("/host/listings");
+}
+
+export function getHostBookings(
+  listingId,
+  { startDate, endDate, status, limit } = {},
+) {
+  if (Boolean(startDate) !== Boolean(endDate)) {
+    return Promise.reject(
+      new Error("Provide both startDate and endDate, or neither."),
+    );
+  }
+  const query = queryString({
+    start_date: startDate,
+    end_date: endDate,
+    status,
+    limit,
+  });
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/bookings${query}`,
+  );
+}
+
+export function getHostBlockedDates(listingId, { startDate, endDate } = {}) {
+  if (Boolean(startDate) !== Boolean(endDate)) {
+    return Promise.reject(
+      new Error("Provide both startDate and endDate, or neither."),
+    );
+  }
+  const query = queryString({ start_date: startDate, end_date: endDate });
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/blocked-dates${query}`,
+  );
+}
+
+export function createHostBlockedDate(listingId, block) {
+  return post(
+    `/host/listings/${encodeURIComponent(listingId)}/blocked-dates`,
+    block,
+  );
+}
+
+export function deleteHostBlockedDate(listingId, blockId) {
+  return request(
+    `/host/listings/${encodeURIComponent(listingId)}/blocked-dates/${encodeURIComponent(blockId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export function getMyListings() {
   return request("/listings/mine");
 }
@@ -114,6 +235,30 @@ export function deleteListing(listingId) {
 export function deleteListingImage(listingId) {
   return request(`/listings/${encodeURIComponent(listingId)}/image`, {
     method: "DELETE",
+  });
+}
+
+export function uploadListingImage(listingId, file) {
+  const body = new FormData();
+  body.append("file", file);
+
+  // Do not set Content-Type: the browser adds the multipart boundary.
+  return request(`/listings/${encodeURIComponent(listingId)}/images`, {
+    method: "POST",
+    body,
+  });
+}
+
+export function deleteListingPhoto(listingId, imageId) {
+  return request(
+    `/listings/${encodeURIComponent(listingId)}/images/${encodeURIComponent(imageId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function reorderListingImages(listingId, imageIds) {
+  return send(`/listings/${encodeURIComponent(listingId)}/images`, "PATCH", {
+    image_ids: imageIds,
   });
 }
 

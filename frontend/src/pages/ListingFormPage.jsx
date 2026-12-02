@@ -3,15 +3,22 @@ import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 
 import {
   createListing,
-  deleteListingImage,
+  deleteListingPhoto,
   generateDescription,
   getListing,
+  reorderListingImages,
   updateListing,
   uploadImage,
+  uploadListingImage,
 } from "../api";
 import { useAuth } from "../auth";
+import {
+  EMPTY_AMENITIES,
+  amenitiesFromListing,
+} from "../amenities";
 import { LISTING_CATEGORIES } from "../categories";
-import ListingImage from "../components/ListingImage";
+import AmenitiesEditor from "../components/AmenitiesEditor";
+import PropertyPhotos from "../components/PropertyPhotos";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 
@@ -26,7 +33,20 @@ const secondaryButtonClass =
 
 // The provider accepts these formats and this size; the API re-checks both.
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg"];
+const MAX_LISTING_IMAGES = 10;
+const ACCEPTED_IMAGE_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+];
+
+function localPhotoId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
 
 const EMPTY_FORM = {
   title: "",
@@ -35,7 +55,17 @@ const EMPTY_FORM = {
   location: "",
   country: "",
   category: LISTING_CATEGORIES[0],
+  max_guests: "",
+  bedrooms: "",
+  beds: "",
+  bathrooms: "",
 };
+
+const CAPACITY_FIELDS = ["max_guests", "bedrooms", "beds", "bathrooms"];
+
+function numberFromForm(value) {
+  return value === "" ? undefined : Number(value);
+}
 
 function FormSkeleton() {
   return (
@@ -65,14 +95,18 @@ export default function ListingFormPage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [form, setForm] = useState(EMPTY_FORM);
-  const [savedImageUrl, setSavedImageUrl] = useState(null);
-  const [pendingImage, setPendingImage] = useState(null);
+  const [images, setImages] = useState([]);
+  const [amenities, setAmenities] = useState(() => ({ ...EMPTY_AMENITIES }));
+  const [amenitiesDirty, setAmenitiesDirty] = useState(false);
 
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [imageError, setImageError] = useState("");
-  const [removingImage, setRemovingImage] = useState(false);
+  const [removingImageId, setRemovingImageId] = useState(null);
+  const [reorderingImages, setReorderingImages] = useState(false);
 
   const [formError, setFormError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
   const [aiStatus, setAiStatus] = useState("idle");
@@ -107,8 +141,24 @@ export default function ListingFormPage() {
           location: listing.location || "",
           country: listing.country || "",
           category: listing.category || LISTING_CATEGORIES[0],
+          max_guests:
+            typeof listing.max_guests === "number"
+              ? String(listing.max_guests)
+              : "",
+          bedrooms:
+            typeof listing.bedrooms === "number"
+              ? String(listing.bedrooms)
+              : "",
+          beds:
+            typeof listing.beds === "number" ? String(listing.beds) : "",
+          bathrooms:
+            typeof listing.bathrooms === "number"
+              ? String(listing.bathrooms)
+              : "",
         });
-        setSavedImageUrl(listing.image_url || null);
+        setImages(Array.isArray(listing.images) ? listing.images : []);
+        setAmenities(amenitiesFromListing(listing.amenities));
+        setAmenitiesDirty(false);
         setLoadStatus("ready");
       })
       .catch((requestError) => {
@@ -186,13 +236,24 @@ export default function ListingFormPage() {
     );
   }
 
-  const imageUrl = pendingImage?.url || savedImageUrl;
-
   function updateField(event) {
     const { name, value } = event.target;
     setForm((current) => ({ ...current, [name]: value }));
+    setFieldErrors((current) => {
+      if (!current[name]) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
     // A suggestion made from older field values should not linger.
     setAiSuggestion("");
+  }
+
+  function handleAmenityToggle(key, checked) {
+    setAmenities((current) => ({ ...current, [key]: checked }));
+    setAmenitiesDirty(true);
   }
 
   async function handleGenerateDescription() {
@@ -236,11 +297,13 @@ export default function ListingFormPage() {
   }
 
   function validate() {
+    const errors = {};
+
     if (!form.title.trim()) {
-      return "Please enter a title.";
+      errors.title = "Please enter a title.";
     }
     if (!form.description.trim()) {
-      return "Please enter a description.";
+      errors.description = "Please enter a description.";
     }
 
     const price = Number(form.price);
@@ -250,97 +313,218 @@ export default function ListingFormPage() {
       !Number.isInteger(price) ||
       price < 0
     ) {
-      return "Enter the nightly price as a whole number of rupees.";
+      errors.price = "Enter the nightly price as a whole number of rupees.";
     }
 
     if (!form.location.trim()) {
-      return "Please enter a location.";
+      errors.location = "Please enter a location.";
     }
     if (!form.country.trim()) {
-      return "Please enter a country.";
+      errors.country = "Please enter a country.";
     }
     if (!LISTING_CATEGORIES.includes(form.category)) {
-      return "Please choose a category.";
+      errors.category = "Please choose a category.";
     }
-    if (!editing && !imageUrl) {
-      return "Please add a photo for your listing.";
+    if (!editing && images.length === 0) {
+      errors.images = "Please add at least one photo for your listing.";
     }
 
-    return "";
+    // New listings always provide their capacity. When editing, an empty
+    // field means "leave the saved value unchanged", which keeps legacy
+    // listings editable without inventing values for them.
+    const capacityRequired = !editing;
+    const capacityRules = [
+      ["max_guests", 1, "Enter at least 1 guest."],
+      ["bedrooms", 0, "Enter 0 or more bedrooms."],
+      ["beds", 1, "Enter at least 1 bed."],
+      ["bathrooms", 0, "Enter a bathroom count greater than 0."],
+    ];
+
+    for (const [field, minimum, message] of capacityRules) {
+      const raw = form[field];
+      if (raw === "") {
+        if (capacityRequired) {
+          errors[field] = message;
+        }
+        continue;
+      }
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < minimum) {
+        errors[field] = message;
+      } else if (field !== "bathrooms" && !Number.isInteger(value)) {
+        errors[field] = message;
+      } else if (field === "bathrooms" && value <= 0) {
+        errors[field] = message;
+      }
+    }
+
+    return errors;
   }
 
-  async function handleFileChange(event) {
-    const file = event.target.files?.[0];
-    // Allow choosing the same file again after a failed upload.
-    event.target.value = "";
-    if (!file) {
+  async function handleAddFiles(files) {
+    if (submitting || uploading || removingImageId || reorderingImages) {
       return;
     }
 
     setImageError("");
-
-    if (file.type && !ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-      setImageError("Choose a PNG or JPEG image.");
+    const available = MAX_LISTING_IMAGES - images.length;
+    if (available <= 0) {
+      setImageError("You have reached the 10-photo limit.");
       return;
     }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setImageError("Images must be 5 MB or smaller.");
+
+    const accepted = [];
+    let validationError = "";
+    for (const file of files) {
+      if (file.type && !ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+        validationError = "Choose a PNG, JPEG or WebP image.";
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        validationError = "Images must be 5 MB or smaller.";
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    const selected = accepted.slice(0, available);
+    if (accepted.length > available) {
+      validationError = `You can add ${available} more ${
+        available === 1 ? "photo" : "photos"
+      }.`;
+    }
+    if (selected.length === 0) {
+      setImageError(validationError || "Choose at least one image.");
       return;
+    }
+    if (validationError) {
+      setImageError(validationError);
     }
 
     setUploading(true);
+    setUploadProgress({ current: 0, total: selected.length });
     try {
-      const stored = await uploadImage(file);
-      setPendingImage(stored);
+      let latest = images;
+      for (let index = 0; index < selected.length; index += 1) {
+        setUploadProgress({ current: index + 1, total: selected.length });
+        if (editing) {
+          // Existing listings attach photos immediately through the image API.
+          const data = await uploadListingImage(listingId, selected[index]);
+          latest = data.images;
+        } else {
+          // New listings upload first and send the ordered array on create.
+          const stored = await uploadImage(selected[index]);
+          latest = [...latest, { ...stored, id: localPhotoId() }];
+        }
+        setImages(latest);
+      }
     } catch (requestError) {
       setImageError(requestError.message);
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   }
 
-  async function handleRemoveImage() {
-    if (!imageUrl || removingImage) {
+  async function handleRemoveImage(image) {
+    if (submitting || uploading || removingImageId || reorderingImages) {
       return;
     }
 
-    const message =
-      pendingImage && savedImageUrl
-        ? "Discard the new photo and keep the current one?"
-        : "Remove this photo from the listing?";
-    if (!window.confirm(message)) {
+    if (!window.confirm("Remove this photo from the listing?")) {
       return;
     }
 
     setImageError("");
 
-    if (pendingImage) {
-      // The new upload was never saved on the listing. Drop the reference;
-      // the previous saved photo (if any) is still attached.
-      setPendingImage(null);
+    if (!editing) {
+      // The photo was uploaded but never attached to a listing.
+      setImages((current) =>
+        current.filter((item) => item.id !== image.id),
+      );
       return;
     }
 
-    setRemovingImage(true);
+    setRemovingImageId(image.id);
     try {
-      await deleteListingImage(listingId);
-      setSavedImageUrl(null);
+      const data = await deleteListingPhoto(listingId, image.id);
+      setImages(data.images);
     } catch (requestError) {
       setImageError(requestError.message);
     } finally {
-      setRemovingImage(false);
+      setRemovingImageId(null);
     }
+  }
+
+  async function applyImageOrder(nextImages) {
+    const previous = images;
+    setImages(nextImages);
+    if (!editing) {
+      return;
+    }
+
+    setImageError("");
+    setReorderingImages(true);
+    try {
+      const data = await reorderListingImages(
+        listingId,
+        nextImages.map((image) => image.id),
+      );
+      setImages(data.images);
+    } catch (requestError) {
+      setImages(previous);
+      setImageError(requestError.message);
+    } finally {
+      setReorderingImages(false);
+    }
+  }
+
+  function handleMoveImage(index, direction) {
+    const target = index + direction;
+    if (
+      submitting ||
+      uploading ||
+      removingImageId ||
+      reorderingImages ||
+      target < 0 ||
+      target >= images.length
+    ) {
+      return;
+    }
+
+    const next = [...images];
+    [next[index], next[target]] = [next[target], next[index]];
+    applyImageOrder(next);
+  }
+
+  function handleSetCover(index) {
+    if (
+      submitting ||
+      uploading ||
+      removingImageId ||
+      reorderingImages ||
+      index <= 0 ||
+      index >= images.length
+    ) {
+      return;
+    }
+
+    applyImageOrder([
+      images[index],
+      ...images.filter((_, imageIndex) => imageIndex !== index),
+    ]);
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (submitting || uploading || removingImage) {
+    if (submitting || uploading || removingImageId || reorderingImages) {
       return;
     }
 
-    const problem = validate();
-    if (problem) {
-      setFormError(problem);
+    const problems = validate();
+    setFieldErrors(problems);
+    if (Object.keys(problems).length > 0) {
+      setFormError(Object.values(problems)[0]);
       return;
     }
 
@@ -355,8 +539,22 @@ export default function ListingFormPage() {
       country: form.country.trim(),
       category: form.category,
     };
-    if (pendingImage) {
-      payload.image = pendingImage;
+    for (const field of CAPACITY_FIELDS) {
+      const value = numberFromForm(form[field]);
+      if (value !== undefined) {
+        payload[field] = value;
+      }
+    }
+    if (!editing) {
+      // Photos are uploaded before the listing exists. Sending the ordered
+      // array preserves the cover and the host's chosen order.
+      payload.images = images.map(({ url, filename }) => ({ url, filename }));
+      // A new listing always saves the complete amenity catalogue.
+      payload.amenities = amenities;
+    } else if (amenitiesDirty) {
+      // Unrelated edits omit the field so an older listing keeps its saved
+      // amenities, including a listing that has never configured any.
+      payload.amenities = amenities;
     }
 
     try {
@@ -373,7 +571,8 @@ export default function ListingFormPage() {
     }
   }
 
-  const busy = submitting || uploading || removingImage;
+  const busy =
+    submitting || uploading || Boolean(removingImageId) || reorderingImages;
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
@@ -566,62 +765,126 @@ export default function ListingFormPage() {
         </p>
 
         <div>
-          <span className={labelClass}>Photo</span>
-          <div className="mt-2 overflow-hidden rounded-2xl border border-clay bg-clay/40">
-            {imageUrl ? (
-              <ListingImage
-                src={imageUrl}
-                alt="Listing photo preview"
-                className="h-56 w-full object-cover"
-              />
-            ) : (
-              <p className="px-4 py-12 text-center text-sm text-sand">
-                No photo added yet.
-              </p>
-            )}
-          </div>
+          <h2 className="font-display text-lg font-bold text-ink">
+            Property details
+          </h2>
+          <p className="mt-1 text-xs text-sand">
+            Tell guests how many people the stay comfortably hosts.
+          </p>
 
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <label
-              className={`${secondaryButtonClass} cursor-pointer ${
-                busy ? "cursor-not-allowed opacity-60" : ""
-              }`}
-            >
-              {imageUrl ? "Replace photo" : "Upload photo"}
+          <div className="mt-4 grid gap-5 sm:grid-cols-2">
+            <div>
+              <label className={labelClass} htmlFor="max_guests">
+                Maximum guests
+              </label>
               <input
-                type="file"
-                accept="image/png,image/jpeg"
-                className="sr-only"
-                onChange={handleFileChange}
-                disabled={busy}
+                id="max_guests"
+                name="max_guests"
+                type="number"
+                min="1"
+                step="1"
+                required={!editing}
+                className={inputClass}
+                placeholder="e.g. 6"
+                value={form.max_guests}
+                onChange={updateField}
               />
-            </label>
+              {fieldErrors.max_guests && (
+                <p role="alert" className="mt-1 text-xs text-red-600">
+                  {fieldErrors.max_guests}
+                </p>
+              )}
+            </div>
 
-            {imageUrl && (
-              <button
-                type="button"
-                onClick={handleRemoveImage}
-                disabled={busy}
-                className="rounded-full border border-red-200 px-5 py-2 text-sm font-semibold text-red-700 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {removingImage ? "Removing…" : "Remove photo"}
-              </button>
-            )}
+            <div>
+              <label className={labelClass} htmlFor="bedrooms">
+                Bedrooms
+              </label>
+              <input
+                id="bedrooms"
+                name="bedrooms"
+                type="number"
+                min="0"
+                step="1"
+                required={!editing}
+                className={inputClass}
+                placeholder="e.g. 3"
+                value={form.bedrooms}
+                onChange={updateField}
+              />
+              {fieldErrors.bedrooms && (
+                <p role="alert" className="mt-1 text-xs text-red-600">
+                  {fieldErrors.bedrooms}
+                </p>
+              )}
+            </div>
 
-            {uploading && <span className="text-xs text-sand">Uploading…</span>}
+            <div>
+              <label className={labelClass} htmlFor="beds">
+                Beds
+              </label>
+              <input
+                id="beds"
+                name="beds"
+                type="number"
+                min="1"
+                step="1"
+                required={!editing}
+                className={inputClass}
+                placeholder="e.g. 4"
+                value={form.beds}
+                onChange={updateField}
+              />
+              {fieldErrors.beds && (
+                <p role="alert" className="mt-1 text-xs text-red-600">
+                  {fieldErrors.beds}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className={labelClass} htmlFor="bathrooms">
+                Bathrooms
+              </label>
+              <input
+                id="bathrooms"
+                name="bathrooms"
+                type="number"
+                min="0.5"
+                step="0.5"
+                required={!editing}
+                className={inputClass}
+                placeholder="e.g. 2.5"
+                value={form.bathrooms}
+                onChange={updateField}
+              />
+              {fieldErrors.bathrooms && (
+                <p role="alert" className="mt-1 text-xs text-red-600">
+                  {fieldErrors.bathrooms}
+                </p>
+              )}
+            </div>
           </div>
-
-          <p className="mt-2 text-xs text-sand">PNG or JPEG, up to 5 MB.</p>
-
-          {imageError && (
-            <p
-              role="alert"
-              className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-            >
-              {imageError}
-            </p>
-          )}
         </div>
+
+        <PropertyPhotos
+          images={images}
+          maxImages={MAX_LISTING_IMAGES}
+          uploading={uploading}
+          uploadProgress={uploadProgress}
+          busy={busy}
+          error={imageError}
+          onAddFiles={handleAddFiles}
+          onRemove={handleRemoveImage}
+          onMove={handleMoveImage}
+          onSetCover={handleSetCover}
+        />
+
+        <AmenitiesEditor
+          value={amenities}
+          onToggle={handleAmenityToggle}
+          disabled={busy}
+        />
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <button type="submit" disabled={busy} className={buttonClass}>

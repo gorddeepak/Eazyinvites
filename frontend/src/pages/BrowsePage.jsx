@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { aiSearch, getListings } from "../api";
@@ -11,6 +11,25 @@ import { Input } from "../components/ui/input";
 import { formatPrice } from "../format";
 
 const CATEGORIES = ["All", ...LISTING_CATEGORIES];
+
+// The API returns the newest stays first. Pull the three leading entries out
+// of the opening row and slot them near the middle of the run instead, so the
+// first impression (and the featured collage) uses a more varied set of homes.
+function moveLeadingStaysToMiddle(items) {
+  if (items.length < 8) {
+    return items;
+  }
+
+  const leading = items.slice(0, 3);
+  const remaining = items.slice(3);
+  const insertAt = Math.floor(remaining.length / 2);
+
+  return [
+    ...remaining.slice(0, insertAt),
+    ...leading,
+    ...remaining.slice(insertAt),
+  ];
+}
 
 function FeaturedStays({ listings }) {
   return (
@@ -213,7 +232,11 @@ export default function BrowsePage() {
     setAiStatus("idle");
   }
 
-  const sourceListings = aiResults ?? listings;
+  const orderedListings = useMemo(
+    () => moveLeadingStaysToMiddle(listings),
+    [listings]
+  );
+  const sourceListings = aiResults ?? orderedListings;
   const visibleListings =
     category === "All"
       ? sourceListings
@@ -247,7 +270,7 @@ export default function BrowsePage() {
       </section>
 
       {status === "ready" && listings.length >= 4 && (
-        <FeaturedStays listings={listings.slice(0, 4)} />
+        <FeaturedStays listings={orderedListings.slice(0, 4)} />
       )}
 
       <section

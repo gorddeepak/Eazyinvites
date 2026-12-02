@@ -85,9 +85,8 @@ function hasToolPart(message) {
 }
 
 /**
- * Send only plain text from the recent conversation. Tool calls and results are
- * server-owned: replaying them from the browser would let a client forge facts,
- * and the server re-queries the database on every turn anyway.
+ * Send only plain text from the recent conversation. Tool calls and results
+ * are server-owned and re-queried every turn.
  */
 function recentHistory(messages) {
   const textMessages = messages
@@ -379,24 +378,32 @@ export default function ChatAssistant({ open, onOpenChange }) {
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full gap-0 border-clay/70 p-0 sm:max-w-[30rem]"
+        className="w-full gap-0 border-clay/70 p-0 sm:max-w-[30rem] [&>button[data-slot=sheet-close]]:text-linen [&>button[data-slot=sheet-close]]:opacity-70 [&>button[data-slot=sheet-close]]:hover:opacity-100"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           inputRef.current?.focus();
         }}
       >
-        <SheetHeader className="relative flex-row items-start justify-between gap-3 overflow-hidden border-b border-clay/70 bg-linear-to-br from-[#f7f2ea] via-linen to-[#f1e9dc] px-5 py-4 pr-14">
-          <div className="min-w-0">
-            <SheetTitle className="flex items-center gap-2.5 text-[15px] font-bold tracking-tight text-ink">
-              <AssistantAvatar className="size-9 rounded-xl" />
+        <SheetHeader className="relative flex-row items-start justify-between gap-3 overflow-hidden border-b border-earth/40 bg-linear-to-br from-earth via-[#6f5a42] to-ink px-5 py-4 pr-14 text-linen shadow-[0_10px_24px_-16px_rgba(58,47,40,0.85)]">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-12 -right-8 size-40 rounded-full bg-sand/25 blur-2xl"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-linear-to-r from-transparent via-sand/50 to-transparent"
+          />
+          <div className="relative min-w-0">
+            <SheetTitle className="flex items-center gap-2.5 text-[15px] font-bold tracking-tight text-linen">
+              <AssistantAvatar className="size-9 rounded-xl ring-1 ring-white/25" />
               <span className="truncate">
                 Mira{" "}
-                <em className="font-serif text-[1.2em] font-semibold italic text-earth">
+                <em className="font-serif text-[1.2em] font-semibold italic text-sand">
                   concierge
                 </em>
               </span>
             </SheetTitle>
-            <SheetDescription className="mt-1.5 text-xs text-earth/80">
+            <SheetDescription className="mt-1.5 text-xs text-linen/75">
               Your EazyInvites stay concierge. Ask about stays, prices, and
               places.
             </SheetDescription>
@@ -407,7 +414,7 @@ export default function ChatAssistant({ open, onOpenChange }) {
             size="sm"
             onClick={handleClear}
             disabled={messages.length === 0 && !error}
-            className="mt-0.5 shrink-0 rounded-full border border-clay/70 bg-white/60 px-2.5 text-[10px] font-bold tracking-[0.12em] text-earth uppercase hover:border-sand hover:bg-white"
+            className="relative mt-0.5 shrink-0 rounded-full border border-white/20 bg-white/10 px-2.5 text-[10px] font-bold tracking-[0.12em] text-linen uppercase hover:border-white/40 hover:bg-white/15"
           >
             <Trash2 />
             Clear
@@ -508,7 +515,7 @@ export default function ChatAssistant({ open, onOpenChange }) {
           </ScrollArea>
         </div>
 
-        <div className="border-t border-clay/70 bg-white/60 px-4 pt-3 pb-4 backdrop-blur">
+        <div className="border-t border-clay/80 bg-white/85 px-4 pt-3 pb-4 shadow-[0_-10px_24px_-20px_rgba(58,47,40,0.5)] backdrop-blur">
           {error && (
             <div
               role="alert"
@@ -530,7 +537,7 @@ export default function ChatAssistant({ open, onOpenChange }) {
           )}
 
           <form onSubmit={handleSubmit}>
-            <div className="flex items-end gap-1.5 rounded-[1.4rem] border border-clay bg-white p-1.5 shadow-sm transition focus-within:border-sand focus-within:ring-4 focus-within:ring-sand/20">
+            <div className="flex items-end gap-1.5 rounded-[1.4rem] border border-earth/15 bg-white p-1.5 shadow-[0_2px_10px_-6px_rgba(58,47,40,0.35)] transition focus-within:border-sand focus-within:ring-4 focus-within:ring-sand/20">
               <Textarea
                 ref={inputRef}
                 value={input}

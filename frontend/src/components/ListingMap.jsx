@@ -38,7 +38,7 @@ function mapCoordinates(geometry) {
   return geometry.coordinates;
 }
 
-export default function ListingMap({ geometry, location }) {
+export default function ListingMap({ geometry, location, locationPrecision }) {
   const containerRef = useRef(null);
   const [keyStatus, setKeyStatus] = useState("loading");
   const [key, setKey] = useState(null);
@@ -94,10 +94,8 @@ export default function ListingMap({ geometry, location }) {
 
     map.addControl(new NavigationControl(), "top-right");
     new Marker().setLngLat([longitude, latitude]).addTo(map);
-    // A rejected key or an offline network must fall back to a message
-    // instead of leaving a blank, broken map on the page. Errors after the
-    // first successful load are ignored so a transient tile failure does not
-    // hide a working map.
+    // A rejected key or offline network must not leave a blank map. Errors after
+    // the first successful load are ignored so a transient tile failure is safe.
     map.on("error", () => {
       if (!map.loaded()) {
         setMapFailed(true);
@@ -131,6 +129,11 @@ export default function ListingMap({ geometry, location }) {
           {(!key || mapFailed) && (
             <p className="absolute inset-0 flex items-center justify-center rounded-3xl bg-clay/80 px-6 text-center text-sm text-sand">
               {mapFailed ? "The map could not be loaded." : placeholder}
+            </p>
+          )}
+          {locationPrecision === "approximate" && (
+            <p className="mt-2 text-xs text-sand">
+              Approximate location. Exact property location may vary.
             </p>
           )}
         </div>

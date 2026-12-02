@@ -122,6 +122,11 @@ function ReviewCard({
   }, [editing, review.rating, review.comment]);
 
   const username = review.author?.username;
+  const displayName =
+    review.author?.name?.trim() || (username ? `@${username}` : "");
+  const initial = (review.author?.name?.trim() || username || "")
+    .charAt(0)
+    .toUpperCase();
   const date = formatReviewDate(review.created_at);
 
   async function handleEdit(event) {
@@ -155,12 +160,12 @@ function ReviewCard({
           <div className="flex items-center gap-3">
             <Avatar>
               <AvatarFallback className="bg-clay font-display font-bold text-earth">
-                {username ? username.charAt(0).toUpperCase() : "?"}
+                {initial || "?"}
               </AvatarFallback>
             </Avatar>
             <div>
               <p className="text-sm font-semibold text-earth">
-                {username ? `@${username}` : "Former guest"}
+                {displayName || "Former guest"}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 {typeof review.rating === "number" ? (

@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import {
   ArrowUpRight,
+  CalendarCheck,
   HousePlus,
+  LayoutDashboard,
   LogIn,
   LogOut,
   Sparkles,
@@ -21,8 +23,10 @@ import {
 } from "./components/ui/dropdown-menu";
 import BrowsePage from "./pages/BrowsePage";
 import DetailPage from "./pages/DetailPage";
+import HostDashboardPage from "./pages/HostDashboardPage";
 import ListingFormPage from "./pages/ListingFormPage";
 import LoginPage from "./pages/LoginPage";
+import MyBookingsPage from "./pages/MyBookingsPage";
 import MyListingsPage from "./pages/MyListingsPage";
 import SignupPage from "./pages/SignupPage";
 
@@ -36,9 +40,7 @@ function SiteHeader() {
   const [logoutError, setLogoutError] = useState("");
   const [scrolled, setScrolled] = useState(false);
 
-  // The home hero sits under the header, so the header starts transparent and
-  // turns solid once the page scrolls. The logo and text keep the same colour
-  // in both states so the brand does not change as the page moves.
+  // Home hero sits under the header: start transparent, turn solid on scroll.
   const overHero = location.pathname === "/" && !scrolled;
   const signedIn = status === "ready" && Boolean(user);
 
@@ -111,6 +113,18 @@ function SiteHeader() {
                   </span>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem asChild>
+                  <Link to="/my-bookings">
+                    <CalendarCheck className="size-4" />
+                    My bookings
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/host/dashboard">
+                    <LayoutDashboard className="size-4" />
+                    Host dashboard
+                  </Link>
+                </DropdownMenuItem>
                 <DropdownMenuItem asChild>
                   <Link to="/my-listings">My listings</Link>
                 </DropdownMenuItem>
@@ -348,7 +362,9 @@ export default function App() {
             element={<ListingFormPage />}
           />
           <Route path="/listings/:listingId" element={<DetailPage />} />
+          <Route path="/my-bookings" element={<MyBookingsPage />} />
           <Route path="/my-listings" element={<MyListingsPage />} />
+          <Route path="/host/dashboard" element={<HostDashboardPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="*" element={<NotFoundPage />} />
