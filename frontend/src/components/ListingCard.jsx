@@ -4,13 +4,13 @@ import { Link } from "react-router-dom";
 import { formatPrice } from "../format";
 import ListingImage from "./ListingImage";
 
-export default function ListingCard({ listing }) {
+export default function ListingCard({ listing, search = "" }) {
   const location = [listing.location, listing.country]
     .filter(Boolean)
     .join(", ");
 
   return (
-    <Link to={`/listings/${listing.id}`} className="group block">
+    <Link to={{ pathname: `/listings/${listing.id}`, search }} className="group block">
       <div className="relative aspect-square overflow-hidden rounded-2xl bg-clay">
         <ListingImage
           src={listing.image_url}

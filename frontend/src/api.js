@@ -101,6 +101,10 @@ export function getListings() {
   return request("/listings");
 }
 
+export function searchListings(filters) {
+  return request(`/listings/search${queryString(filters)}`);
+}
+
 export function getListing(listingId) {
   return request(`/listings/${encodeURIComponent(listingId)}`);
 }

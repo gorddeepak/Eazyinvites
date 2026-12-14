@@ -1,0 +1,12 @@
+{
+  "mappings": {
+    "dynamic": false,
+    "fields": {
+      "title": { "type": "string" },
+      "location": { "type": "string" },
+      "country": { "type": "string" },
+      "category": { "type": "string" },
+      "description": { "type": "string" }
+    }
+  }
+}

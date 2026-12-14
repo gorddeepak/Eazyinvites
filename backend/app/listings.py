@@ -1,8 +1,9 @@
 import logging
+from typing import Annotated
 from uuid import uuid4
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
@@ -19,6 +20,7 @@ from .schemas import (
     ListingUpdate,
     Owner,
 )
+from .listing_search import ListingSearch, matching_listings
 from .uploads import read_validated_image
 
 logger = logging.getLogger(__name__)
@@ -261,6 +263,17 @@ def list_listings(db: Database = Depends(get_database)):
         return [_card_fields(document) for document in db.listings.find({})]
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
+
+
+@router.get("/search", response_model=list[ListingCard])
+def search_listings(
+    filters: Annotated[ListingSearch, Query()],
+    db: Database = Depends(get_database),
+):
+    try:
+        return [_card_fields(document) for document in matching_listings(db, filters)]
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Search is temporarily unavailable") from exc
 
 
 # Declared before /{listing_id} so "mine" is not parsed as a listing id.

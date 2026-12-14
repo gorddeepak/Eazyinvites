@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
-import { aiSearch, getListings } from "../api";
+import { AMENITIES } from "../amenities";
+import { getListings, searchListings } from "../api";
 import { LISTING_CATEGORIES } from "../categories";
 import ListingCard from "../components/ListingCard";
 import ListingImage from "../components/ListingImage";
@@ -100,22 +101,8 @@ function FeaturedStays({ listings }) {
   );
 }
 
-function filterSummary(filters) {
-  const parts = [];
-  if (filters.location) parts.push(`in ${filters.location}`);
-  if (filters.country) parts.push(`in ${filters.country}`);
-  if (filters.category) parts.push(filters.category);
-  if (filters.min_price != null && filters.max_price != null) {
-    parts.push(
-      `₹${filters.min_price.toLocaleString("en-IN")}–₹${filters.max_price.toLocaleString("en-IN")}`
-    );
-  } else if (filters.max_price != null) {
-    parts.push(`under ₹${filters.max_price.toLocaleString("en-IN")}`);
-  } else if (filters.min_price != null) {
-    parts.push(`from ₹${filters.min_price.toLocaleString("en-IN")}`);
-  }
-  return parts.join(" · ");
-}
+const EMPTY_SEARCH = { q: "", max_price: "", guests: "", amenity: "", check_in: "", check_out: "" };
+const SEARCH_INPUT = "h-10 w-full rounded-xl border border-clay bg-white/70 px-3 text-sm text-ink";
 
 function LoadingGrid() {
   return (
@@ -169,11 +156,11 @@ export default function BrowsePage() {
       ?.scrollIntoView({ behavior: "instant", block: "start" });
   }, [status, hash, categoryParam]);
 
-  const [aiQuery, setAiQuery] = useState("");
-  const [aiStatus, setAiStatus] = useState("idle");
-  const [aiError, setAiError] = useState("");
-  const [aiResults, setAiResults] = useState(null);
-  const [aiFilters, setAiFilters] = useState(null);
+  const [search, setSearch] = useState(EMPTY_SEARCH);
+  const [searchStatus, setSearchStatus] = useState("idle");
+  const [searchError, setSearchError] = useState("");
+  const [searchResults, setSearchResults] = useState(null);
+  const [appliedSearch, setAppliedSearch] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -197,46 +184,51 @@ export default function BrowsePage() {
     };
   }, [reloadKey]);
 
-  async function handleAiSearch(event) {
+  const hasSearch = Object.values(search).some((value) => value.trim());
+  const bookingParams = new URLSearchParams(
+    Object.entries(appliedSearch ?? {}).filter(([key, value]) =>
+      ["check_in", "check_out", "guests"].includes(key) && value,
+    ),
+  ).toString();
+
+  function setSearchField(event) {
+    const { name, value } = event.target;
+    setSearch((current) => ({ ...current, [name]: value }));
+  }
+
+  async function handleSearch(event) {
     event.preventDefault();
-    const query = aiQuery.trim();
-    if (!query || aiStatus === "loading") {
-      return;
-    }
+    if (!hasSearch || searchStatus === "loading") return;
 
-    setAiStatus("loading");
-    setAiError("");
-
+    setSearchStatus("loading");
+    setSearchError("");
+    setSearchResults(null);
+    setAppliedSearch(null);
     try {
-      const data = await aiSearch(query);
-      setAiResults(data.listings);
-      setAiFilters(data.filters);
+      const filters = { ...search, q: search.q.trim() };
+      setSearchResults(await searchListings(filters));
+      setAppliedSearch(filters);
       setCategory("All");
-      setAiStatus("ready");
-      document
-        .getElementById("all-stays")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } catch (requestError) {
-      setAiResults(null);
-      setAiFilters(null);
-      setAiError(requestError.message);
-      setAiStatus("error");
+      setSearchStatus("ready");
+    } catch (error) {
+      setSearchError(error.message);
+      setSearchStatus("error");
     }
   }
 
-  function clearAiSearch() {
-    setAiQuery("");
-    setAiResults(null);
-    setAiFilters(null);
-    setAiError("");
-    setAiStatus("idle");
+  function clearSearch() {
+    setSearch(EMPTY_SEARCH);
+    setSearchResults(null);
+    setAppliedSearch(null);
+    setSearchError("");
+    setSearchStatus("idle");
   }
 
   const orderedListings = useMemo(
     () => moveLeadingStaysToMiddle(listings),
     [listings]
   );
-  const sourceListings = aiResults ?? orderedListings;
+  const sourceListings = searchResults ?? orderedListings;
   const visibleListings =
     category === "All"
       ? sourceListings
@@ -280,10 +272,10 @@ export default function BrowsePage() {
         <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-sand">
-              {aiResults !== null ? "AI search" : "All stays"}
+              {searchResults !== null ? "Search results" : "All stays"}
             </p>
             <h2 className="mt-1 font-display text-2xl font-bold text-ink sm:text-3xl">
-              {aiResults !== null
+              {searchResults !== null
                 ? "Stays that match your search"
                 : "Find your next escape"}
             </h2>
@@ -296,49 +288,96 @@ export default function BrowsePage() {
           )}
         </div>
 
-        <form
-          onSubmit={handleAiSearch}
-          className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-center"
-        >
-          <Input
-            type="text"
-            value={aiQuery}
-            onChange={(event) => setAiQuery(event.target.value)}
-            maxLength={300}
-            aria-label="Describe the stay you are looking for"
-            placeholder="Try “a quiet coastal stay under 5000”"
-            className="h-11 flex-1 rounded-full border-clay bg-white/70 px-5 text-sm"
-          />
-          <Button
-            type="submit"
-            disabled={aiStatus === "loading" || !aiQuery.trim()}
-            className="h-11 rounded-full bg-earth px-6 text-linen hover:bg-ink"
-          >
-            {aiStatus === "loading" ? "Searching…" : "AI search"}
-          </Button>
-          {aiResults !== null && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={clearAiSearch}
-              className="h-11 rounded-full px-4 text-earth"
-            >
-              Clear
-            </Button>
-          )}
+        <form onSubmit={handleSearch} className="mb-5 space-y-3">
+          <fieldset disabled={searchStatus === "loading"} className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <Input
+                name="q"
+                type="search"
+                value={search.q}
+                onChange={setSearchField}
+                maxLength={160}
+                aria-label="Search stays"
+                placeholder="Try Goa, hill station, or sea view"
+                className="h-11 min-w-48 flex-1 rounded-full border-clay bg-white/70 px-5 text-sm"
+              />
+              <Button type="submit" disabled={!hasSearch} className="h-11 rounded-full bg-earth px-6 text-linen hover:bg-ink">
+                {searchStatus === "loading" ? "Searching…" : "Search"}
+              </Button>
+              {(hasSearch || searchResults !== null) && (
+                <Button type="button" variant="ghost" onClick={clearSearch} className="h-11 rounded-full px-4 text-earth">
+                  Clear
+                </Button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <label className="space-y-1 text-xs font-semibold text-earth">
+                <span>Max nightly price (₹)</span>
+                <Input
+                  name="max_price"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={search.max_price}
+                  onChange={setSearchField}
+                  className={SEARCH_INPUT}
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-earth">
+                <span>Guests</span>
+                <Input
+                  name="guests"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={search.guests}
+                  onChange={setSearchField}
+                  className={SEARCH_INPUT}
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-earth">
+                <span>Amenity</span>
+                <select
+                  name="amenity"
+                  value={search.amenity}
+                  onChange={setSearchField}
+                  className={SEARCH_INPUT}
+                >
+                  <option value="">Any amenity</option>
+                  {AMENITIES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-earth">
+                <span>Check-in</span>
+                <Input
+                  name="check_in"
+                  type="date"
+                  required={Boolean(search.check_out)}
+                  value={search.check_in}
+                  onChange={setSearchField}
+                  className={SEARCH_INPUT}
+                />
+              </label>
+              <label className="space-y-1 text-xs font-semibold text-earth">
+                <span>Checkout</span>
+                <Input
+                  name="check_out"
+                  type="date"
+                  required={Boolean(search.check_in)}
+                  value={search.check_out}
+                  onChange={setSearchField}
+                  className={SEARCH_INPUT}
+                />
+              </label>
+            </div>
+          </fieldset>
         </form>
 
-        {aiError && (
+        {searchError && (
           <Alert variant="destructive" className="mb-5 border-red-200">
-            <AlertTitle>Search unavailable</AlertTitle>
-            <AlertDescription>{aiError}</AlertDescription>
+            <AlertTitle>Search could not be completed</AlertTitle>
+            <AlertDescription>{searchError}</AlertDescription>
           </Alert>
-        )}
-
-        {aiResults !== null && aiFilters && (
-          <p className="mb-5 text-xs text-sand">
-            Understood: {filterSummary(aiFilters) || "no specific criteria"}
-          </p>
         )}
 
         <div className="no-scrollbar mb-7 flex gap-2 overflow-x-auto pb-2">
@@ -361,7 +400,7 @@ export default function BrowsePage() {
           })}
         </div>
 
-        {status === "loading" && <LoadingGrid />}
+        {(status === "loading" || searchStatus === "loading") && <LoadingGrid />}
 
         {status === "error" && (
           <div className="rounded-3xl border border-clay bg-white/60 px-6 py-14 text-center">
@@ -381,12 +420,12 @@ export default function BrowsePage() {
           </div>
         )}
 
-        {status === "ready" &&
+        {status === "ready" && searchStatus !== "loading" &&
           (visibleListings.length === 0 ? (
             <div className="rounded-3xl border border-clay bg-white/60 px-6 py-14 text-center">
               <p className="font-display text-xl font-semibold text-ink">
-                {aiResults !== null
-                  ? aiResults.length === 0
+                {searchResults !== null
+                  ? searchResults.length === 0
                     ? "No stays matched your search."
                     : `No stays in ${category} for this search.`
                   : listings.length === 0
@@ -394,9 +433,9 @@ export default function BrowsePage() {
                     : `No stays in ${category} yet.`}
               </p>
               <p className="mx-auto mt-2 max-w-md text-sm text-sand">
-                {aiResults !== null
-                  ? aiResults.length === 0
-                    ? "Try a different description, or clear the search to browse every stay."
+                {searchResults !== null
+                  ? searchResults.length === 0
+                    ? "Try different keywords or adjust your filters."
                     : "Try another category or browse every result."
                   : listings.length === 0
                     ? "Check back once hosts publish their homes."
@@ -412,13 +451,13 @@ export default function BrowsePage() {
                     Show all categories
                   </button>
                 )}
-                {aiResults !== null && (
+                {searchResults !== null && (
                   <button
                     type="button"
-                    onClick={clearAiSearch}
+                    onClick={clearSearch}
                     className="rounded-full border border-clay px-6 py-3 text-sm font-semibold text-earth transition hover:border-sand"
                   >
-                    Clear AI search
+                    Clear search
                   </button>
                 )}
               </div>
@@ -426,7 +465,7 @@ export default function BrowsePage() {
           ) : (
             <div className="grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
               {visibleListings.map((listing) => (
-                <ListingCard key={listing.id} listing={listing} />
+                <ListingCard key={listing.id} listing={listing} search={bookingParams} />
               ))}
             </div>
           ))}
