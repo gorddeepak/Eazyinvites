@@ -1,10 +1,10 @@
 import { Tag } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { formatPrice } from "../format";
+import { formatAmount, formatPrice } from "../format";
 import ListingImage from "./ListingImage";
 
-export default function ListingCard({ listing, search = "" }) {
+export default function ListingCard({ listing, search = "", stayNights = 0 }) {
   const location = [listing.location, listing.country]
     .filter(Boolean)
     .join(", ");
@@ -32,6 +32,12 @@ export default function ListingCard({ listing, search = "" }) {
         </h3>
         <p className="mt-0.5 text-sm font-medium text-earth">
           {formatPrice(listing.price)}
+          {stayNights > 0 && Number.isFinite(listing.price) && (
+            <span className="mt-1 block text-xs text-sand">
+              {formatAmount(listing.price * stayNights)} for {stayNights}{" "}
+              {stayNights === 1 ? "night" : "nights"}
+            </span>
+          )}
         </p>
       </div>
     </Link>

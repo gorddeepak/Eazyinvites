@@ -1,6 +1,7 @@
 """Search the public listing catalog with text and explicit booking filters."""
 
 import os
+import re
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -20,6 +21,7 @@ class ListingSearch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     q: str = Field(default="", max_length=160)
+    destination: str | None = Field(default=None, max_length=160)
     max_price: Annotated[int, Field(ge=0)] | None = None
     guests: Annotated[int, Field(ge=1)] | None = None
     amenity: str | None = None
@@ -39,6 +41,12 @@ class ListingSearch(BaseModel):
 
 def matching_listings(db: Database, filters: ListingSearch):
     match = {}
+    if filters.destination:
+        destination = re.escape(filters.destination)
+        match["location"] = {
+            "$regex": rf"(?:^|,)\s*{destination}\s*(?:,|$)",
+            "$options": "i",
+        }
     if filters.max_price is not None:
         match["price"] = {"$lte": filters.max_price}
     if filters.guests is not None:
