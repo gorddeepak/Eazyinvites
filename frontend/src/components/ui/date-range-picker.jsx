@@ -346,6 +346,8 @@ export function DateRangePicker({
   classNames,
   slotProps,
   className,
+  singleMonth = false,
+  actions,
   ...rest
 }) {
   const handleValueChange = React.useCallback(
@@ -433,7 +435,8 @@ export function DateRangePicker({
   }, [focusedDate]);
 
   const showTwoMonths = useMediaQuery("(min-width: 1024px)");
-  const visibleMonthCount = showTwoMonths ? 2 : 1;
+  const twoMonths = showTwoMonths && !singleMonth;
+  const visibleMonthCount = twoMonths ? 2 : 1;
   const visibleMonths = React.useMemo(
     () =>
       Array.from({ length: visibleMonthCount }, (_, index) =>
@@ -740,7 +743,7 @@ export function DateRangePicker({
       )}
       {...rest}
     >
-      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4">
+      <div className={cn("flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4", classNames?.titleBar)}>
         <div className="truncate font-display text-[15px] leading-6 font-semibold tracking-[-0.01em] text-foreground">
           {title}
         </div>
@@ -771,7 +774,7 @@ export function DateRangePicker({
         </motion.div>
       </div>
 
-      <div className="rounded-[22px] bg-card px-3 pt-4 pb-4 shadow-sm sm:px-4 md:px-5">
+      <div className={cn("rounded-[22px] bg-card px-3 pt-4 pb-4 shadow-sm sm:px-4 md:px-5", classNames?.calendar)}>
         <LayoutGroup id={instanceId}>
           <div
             className={cn(
@@ -805,10 +808,11 @@ export function DateRangePicker({
             </div>
           </div>
 
-          <div className="relative pt-4">
+          <div className={cn("relative pt-4", classNames?.monthNav)}>
             <div
               className={cn(
-                "grid grid-cols-1 gap-6 px-9 sm:px-10 lg:grid-cols-2 lg:gap-8 lg:px-0",
+                "grid grid-cols-1 gap-6 px-9 sm:px-10",
+                twoMonths && "lg:grid-cols-2 lg:gap-8 lg:px-0",
                 classNames?.month,
               )}
             >
@@ -858,7 +862,7 @@ export function DateRangePicker({
             initial={reduced ? false : { opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={defaultTransition}
-            className="mt-3 grid grid-cols-1 items-start gap-6 lg:grid-cols-2 lg:gap-8"
+            className={cn("mt-3 grid grid-cols-1 items-start gap-6", twoMonths && "lg:grid-cols-2 lg:gap-8", classNames?.months)}
           >
             {monthGrids.map(({ month: visibleMonth, weeks }) => (
               <MonthPanel
@@ -896,7 +900,9 @@ export function DateRangePicker({
         </LayoutGroup>
       </div>
 
-      {presets.length > 0 && (
+      {(presets.length > 0 || actions) && (
+        <div className={classNames?.actions ?? "contents"}>
+        {presets.length > 0 && (
         <div
           role="group"
           aria-label="Quick date ranges"
@@ -961,6 +967,9 @@ export function DateRangePicker({
             );
           })}
         </div>
+        )}
+        {actions}
+        </div>
       )}
 
       <div aria-live="polite" aria-atomic="true" className="sr-only">
@@ -1021,7 +1030,7 @@ function MonthPanel({
           <div
             role="row"
             key={weekIndex}
-            className="relative grid h-10 grid-cols-7 min-[380px]:h-11 md:h-12"
+            className={cn("relative grid h-10 grid-cols-7 min-[380px]:h-11 md:h-12", classNames?.week)}
           >
             <RowFill
               week={week}

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { formatAmount, formatPrice } from "../format";
 import ListingImage from "./ListingImage";
 
-export default function ListingCard({ listing, search = "", stayNights = 0 }) {
+export default function ListingCard({ listing, search = "", stayNights = 0, requestedGuests }) {
   const location = [listing.location, listing.country]
     .filter(Boolean)
     .join(", ");
@@ -30,6 +30,9 @@ export default function ListingCard({ listing, search = "", stayNights = 0 }) {
         <h3 className="mt-1 font-display text-base font-bold leading-snug text-earth">
           {listing.title || "Untitled stay"}
         </h3>
+        {requestedGuests && listing.max_guests == null && (
+          <p className="mt-1 text-xs font-medium text-ink/75">Capacity unconfirmed</p>
+        )}
         <p className="mt-0.5 text-sm font-medium text-earth">
           {formatPrice(listing.price)}
           {stayNights > 0 && Number.isFinite(listing.price) && (

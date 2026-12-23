@@ -33,7 +33,7 @@ import SignupPage from "./pages/SignupPage";
 // Load the chat panel (and its AI SDK) only after the visitor opens it.
 const ChatAssistant = lazy(() => import("./components/ChatAssistant"));
 
-function SiteHeader() {
+function SiteHeader({ searchSlotRef }) {
   const { user, status, logout } = useAuth();
   const location = useLocation();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -68,27 +68,30 @@ function SiteHeader() {
 
   return (
     <header
-      className={`sticky top-0 z-20 border-b transition-colors duration-300 ${
+      className={`group/header sticky top-0 z-20 border-b transition-colors duration-300 ${
         overHero
           ? "border-transparent bg-transparent"
-          : "border-clay bg-linen/95 backdrop-blur"
+          : "isolate border-clay before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-linen/95 before:backdrop-blur"
       }`}
     >
-      <div className="flex h-16 w-full items-center justify-between gap-3 px-4 sm:px-6 lg:px-10 2xl:px-14">
+      <div className="grid h-16 w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-4 sm:gap-3 sm:px-6 lg:grid-cols-[1fr_minmax(0,2fr)_1fr] lg:px-10 2xl:px-14 [&>button:last-child]:justify-self-end">
         <Link
           to="/"
           aria-label="EazyInvites home"
-          className="shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sand"
+          className="w-fit shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sand"
         >
           <img
             src="/brand/eazyinvite-logo.svg"
-            alt="EazyInvites"
+            alt=""
             width="1070"
             height="273"
-            className="h-8 w-auto sm:h-9"
+            className="h-7 w-auto max-sm:group-has-[[data-navbar-search]]/header:hidden sm:h-9"
           />
+          <img src="/brand/eazyinvite-icon.svg" alt="" width="28" height="28"
+            className="hidden size-7 max-sm:group-has-[[data-navbar-search]]/header:block" />
         </Link>
 
+        <div ref={searchSlotRef} className="w-full min-w-0 max-w-xl justify-self-center" />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -342,6 +345,7 @@ function NotFoundPage() {
 }
 
 export default function App() {
+  const [searchSlot, setSearchSlot] = useState(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMounted, setChatMounted] = useState(false);
 
@@ -352,10 +356,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-linen text-ink">
-      <SiteHeader />
+      <SiteHeader searchSlotRef={setSearchSlot} />
       <main className="flex-1">
         <Routes>
-          <Route path="/" element={<BrowsePage />} />
+          <Route path="/" element={<BrowsePage searchSlot={searchSlot} />} />
           <Route path="/listings/new" element={<ListingFormPage />} />
           <Route
             path="/listings/:listingId/edit"

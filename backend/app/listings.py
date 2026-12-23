@@ -43,6 +43,7 @@ def _card_fields(document: dict) -> dict:
         "country": document.get("country"),
         "category": document.get("category"),
         "image_url": _image_url(document),
+        "max_guests": document.get("max_guests"),
     }
 
 
@@ -85,7 +86,7 @@ def _detail_fields(db: Database, document: dict) -> dict:
     detail["amenities"] = amenities.stored_amenities(document)
     # Only expose capacity values that were actually stored. Legacy listings
     # keep ``None`` so the response and the guest page do not invent numbers.
-    for field in ("max_guests", "bedrooms", "beds", "bathrooms"):
+    for field in ("bedrooms", "beds", "bathrooms"):
         detail[field] = document.get(field)
     return detail
 
@@ -271,7 +272,10 @@ def search_listings(
     db: Database = Depends(get_database),
 ):
     try:
-        return [_card_fields(document) for document in matching_listings(db, filters)]
+        cards = [_card_fields(document) for document in matching_listings(db, filters)]
+        if filters.guests is not None:
+            cards.sort(key=lambda card: card["max_guests"] is None)
+        return cards
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Search is temporarily unavailable") from exc
 

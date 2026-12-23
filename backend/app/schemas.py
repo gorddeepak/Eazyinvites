@@ -168,6 +168,7 @@ class ListingCard(BaseModel):
     country: str | None
     category: str | None
     image_url: str | None
+    max_guests: int | None = None
 
 
 class ListingDetail(ListingCard):
@@ -181,7 +182,6 @@ class ListingDetail(ListingCard):
     amenities: dict[str, bool] | None = None
     # Capacity details are optional so listings created before these fields
     # existed still serialise. Missing values are never invented.
-    max_guests: int | None = None
     bedrooms: int | None = None
     beds: int | None = None
     bathrooms: float | None = None

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { nightsBetween } from "devignerui/date-range";
+import { ArrowDownUp, SlidersHorizontal, X } from "lucide-react";
 
 import { AMENITIES } from "../amenities";
 import { parseDateOnly } from "../bookingDates";
@@ -8,10 +10,12 @@ import { getListings, searchListings } from "../api";
 import { LISTING_CATEGORIES } from "../categories";
 import ListingCard from "../components/ListingCard";
 import ListingImage from "../components/ListingImage";
+import StaySearch from "../components/StaySearch";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { formatPrice } from "../format";
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "../components/ui/sheet";
+import { formatAmount, formatPrice } from "../format";
 
 const CATEGORIES = ["All", ...LISTING_CATEGORIES];
 
@@ -103,8 +107,9 @@ function FeaturedStays({ listings }) {
   );
 }
 
-const EMPTY_SEARCH = { q: "", max_price: "", guests: "", amenity: "", check_in: "", check_out: "" };
+const EMPTY_SEARCH = { q: "", destination: "", max_price: "", adults: "", children: "", amenity: "", check_in: "", check_out: "" };
 const SEARCH_INPUT = "h-10 w-full rounded-xl border border-clay bg-white/70 px-3 text-sm text-ink";
+const FILTER_DEFAULTS = { max_price: "", amenity: "" };
 
 function LoadingGrid() {
   return (
@@ -124,7 +129,8 @@ function LoadingGrid() {
   );
 }
 
-export default function BrowsePage() {
+export default function BrowsePage({ searchSlot }) {
+  const searchHandoffRef = useRef(null);
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
   const categoryParam = searchParams.get("category");
@@ -164,6 +170,23 @@ export default function BrowsePage() {
   const [searchResults, setSearchResults] = useState(null);
   const [appliedSearch, setAppliedSearch] = useState(null);
   const [priceSort, setPriceSort] = useState("");
+  const [resultsScrollRequest, setResultsScrollRequest] = useState(0);
+  const [showHeaderSearch, setShowHeaderSearch] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterDraft, setFilterDraft] = useState(FILTER_DEFAULTS);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => {
+      setShowHeaderSearch(!entry.isIntersecting && entry.boundingClientRect.bottom <= 64);
+    }, { rootMargin: "-64px 0px 0px 0px" });
+    observer.observe(searchHandoffRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!resultsScrollRequest) return;
+    document.getElementById("all-stays")?.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [resultsScrollRequest]);
 
   useEffect(() => {
     let active = true;
@@ -187,12 +210,6 @@ export default function BrowsePage() {
     };
   }, [reloadKey]);
 
-  const destinations = useMemo(() => {
-    const locations = listings.flatMap((listing) => listing.location?.split(",") ?? []);
-    return [...new Set(locations.map((location) => location.trim()).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b));
-  }, [listings]);
-  const hasSearch = Object.values(search).some((value) => value.trim());
   const checkIn = parseDateOnly(appliedSearch?.check_in);
   const checkOut = parseDateOnly(appliedSearch?.check_out);
   const stayNights = checkIn && checkOut ? nightsBetween(checkIn, checkOut) : 0;
@@ -202,30 +219,35 @@ export default function BrowsePage() {
     ),
   ).toString();
 
-  function setSearchField(event) {
-    const { name, value } = event.target;
-    setSearch((current) => ({ ...current, [name]: value }));
+  function updateSearch(fields) {
+    setSearch((current) => ({ ...current, ...fields }));
   }
 
-  async function handleSearch(event) {
-    event.preventDefault();
-    if (!hasSearch || searchStatus === "loading") return;
+  async function runSearch(next, scrollToResults = false) {
+    if (searchStatus === "loading") return;
+    const { adults, children, ...fields } = next;
+    const guests = Number(adults) + Number(children);
+    if (!guests && !Object.values(fields).some((value) => value.trim())) {
+      clearSearch();
+      if (scrollToResults) setResultsScrollRequest((request) => request + 1);
+      return;
+    }
 
     setSearchStatus("loading");
     setSearchError("");
     setSearchResults(null);
     setAppliedSearch(null);
     try {
-      const q = search.q.trim();
-      const destination = destinations.find((place) => place.toLowerCase() === q.toLowerCase());
-      const filters = { ...search, q: destination ? "" : q, destination };
+      const filters = { ...fields, q: next.destination ? "" : next.q.trim(), guests: guests || undefined };
       setSearchResults(await searchListings(filters));
       setAppliedSearch(filters);
-      setCategory("All");
+      if (scrollToResults) setCategory("All");
       setSearchStatus("ready");
     } catch (error) {
       setSearchError(error.message);
       setSearchStatus("error");
+    } finally {
+      if (scrollToResults) setResultsScrollRequest((request) => request + 1);
     }
   }
 
@@ -236,6 +258,18 @@ export default function BrowsePage() {
     setSearchError("");
     setSearchStatus("idle");
   }
+
+  function applyFilters(filters) {
+    const next = { ...search, ...filters };
+    updateSearch(filters);
+    setFiltersOpen(false);
+    runSearch(next);
+  }
+
+  const activeFilters = [
+    ...(appliedSearch?.max_price ? [{ key: "max_price", label: `Up to ${formatAmount(Number(appliedSearch.max_price))} / night` }] : []),
+    ...(appliedSearch?.amenity ? [{ key: "amenity", label: AMENITIES.find((item) => item.key === appliedSearch.amenity)?.label }] : []),
+  ];
 
   const orderedListings = useMemo(
     () => moveLeadingStaysToMiddle(listings),
@@ -256,7 +290,12 @@ export default function BrowsePage() {
 
   return (
     <>
-      <section className="relative -mt-16 flex min-h-screen items-center justify-center overflow-hidden">
+      {searchSlot && showHeaderSearch && createPortal(
+        <StaySearch inHeader listings={listings} search={search} onChange={updateSearch}
+          busy={searchStatus === "loading"} onSearch={(next) => runSearch(next, true)} />,
+        searchSlot,
+      )}
+      <section id="trip-search" className="relative z-10 -mt-16 flex min-h-[min(52rem,100svh)] items-center justify-center">
         <img
           src="/images/hero-homestay.jpg"
           alt=""
@@ -264,7 +303,7 @@ export default function BrowsePage() {
           className="absolute inset-0 h-full w-full object-cover"
         />
         <div className="absolute inset-0 bg-linear-to-b from-black/15 via-black/35 to-black/60" />
-        <div className="relative mx-auto w-full max-w-6xl px-4 py-24 text-center text-linen sm:px-6">
+        <div className="relative mx-auto w-full max-w-6xl -translate-y-28 px-4 py-24 text-center text-linen max-sm:[@media(max-height:740px)]:-translate-y-40 sm:-translate-y-12 sm:px-6">
           <p className="font-display text-4xl font-bold leading-none tracking-tight text-linen/90 sm:text-6xl lg:text-7xl">
             The world's finest homes
           </p>
@@ -272,12 +311,14 @@ export default function BrowsePage() {
             yours to{" "}
             <em className="font-serif font-semibold italic text-sand">stay.</em>
           </h1>
-          <a
-            href="#all-stays"
-            className="mt-10 inline-block rounded-full bg-linen px-8 py-3.5 text-sm font-semibold text-earth transition hover:-translate-y-0.5 hover:bg-clay"
-          >
-            Explore stays
-          </a>
+          <StaySearch
+            handoffRef={searchHandoffRef}
+            listings={listings}
+            search={search}
+            onChange={updateSearch}
+            onSearch={(next) => runSearch(next, true)}
+            busy={searchStatus === "loading"}
+          />
         </div>
       </section>
 
@@ -308,108 +349,84 @@ export default function BrowsePage() {
           )}
         </div>
 
-        <form onSubmit={handleSearch} className="mb-5 space-y-3">
-          <fieldset disabled={searchStatus === "loading"} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,2fr)_1fr_1fr_1fr]">
-              <label className="col-span-2 space-y-1 text-xs font-semibold text-earth sm:col-span-1">
-                <span>Destination or keyword</span>
-                <Input
-                  name="q"
-                  type="search"
-                  list="stay-destinations"
-                  value={search.q}
-                  onChange={setSearchField}
-                  maxLength={160}
-                  aria-label="Search stays"
-                  placeholder="Goa, Alibaug, or coastal villa"
-                  className={SEARCH_INPUT}
-                />
-                <datalist id="stay-destinations">
-                  {destinations.map((destination) => (
-                    <option key={destination} value={destination} />
-                  ))}
-                </datalist>
-              </label>
-              <label className="space-y-1 text-xs font-semibold text-earth">
-                <span>Check-in</span>
-                <Input
-                  name="check_in"
-                  type="date"
-                  required={Boolean(search.check_out)}
-                  value={search.check_in}
-                  onChange={setSearchField}
-                  className={SEARCH_INPUT}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-semibold text-earth">
-                <span>Checkout</span>
-                <Input
-                  name="check_out"
-                  type="date"
-                  required={Boolean(search.check_in)}
-                  value={search.check_out}
-                  onChange={setSearchField}
-                  className={SEARCH_INPUT}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-semibold text-earth">
-                <span>Guests</span>
-                <Input
-                  name="guests"
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={search.guests}
-                  onChange={setSearchField}
-                  className={SEARCH_INPUT}
-                />
-              </label>
+        <div className="mb-6 border-y border-clay/80 py-3">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div role="group" aria-label="Stay categories" className="no-scrollbar flex min-w-0 gap-2 overflow-x-auto py-0.5">
+              {CATEGORIES.map((name) => (
+                <button key={name} type="button" aria-pressed={category === name} onClick={() => setCategory(name)}
+                  className={category === name
+                    ? "shrink-0 rounded-full bg-ink px-4 py-2 text-xs font-semibold text-linen"
+                    : "shrink-0 rounded-full border border-clay bg-white/50 px-4 py-2 text-xs font-semibold text-ink hover:border-sand"}>
+                  {name}
+                </button>
+              ))}
             </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="space-y-1 text-xs font-semibold text-earth">
-                <span>Max nightly price (₹)</span>
-                <Input
-                  name="max_price"
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={search.max_price}
-                  onChange={setSearchField}
-                  className={SEARCH_INPUT}
-                />
-              </label>
-              <label className="space-y-1 text-xs font-semibold text-earth">
-                <span>Amenity</span>
-                <select
-                  name="amenity"
-                  value={search.amenity}
-                  onChange={setSearchField}
-                  className={SEARCH_INPUT}
-                >
-                  <option value="">Any amenity</option>
-                  {AMENITIES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+            <div className="flex shrink-0 items-center justify-between gap-2 md:border-l md:border-clay md:pl-3">
+              <label className="inline-flex min-h-10 items-center gap-2 rounded-full border border-clay bg-white/60 px-3 text-xs font-semibold text-ink">
+                <ArrowDownUp className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="sr-only">Sort stays</span>
+                <select className="min-w-0 bg-transparent py-2" value={priceSort} onChange={(event) => setPriceSort(event.target.value)}>
+                  <option value="">Recommended</option>
+                  <option value="ascending">Price low to high</option>
+                  <option value="descending">Price high to low</option>
                 </select>
               </label>
-              <Button type="submit" disabled={!hasSearch} className="h-11 rounded-full bg-earth px-6 text-linen hover:bg-ink">
-                {searchStatus === "loading" ? "Searching…" : "Search"}
-              </Button>
-              {(hasSearch || searchResults !== null) && (
-                <Button type="button" variant="ghost" onClick={clearSearch} className="h-11 rounded-full px-4 text-earth">
-                  Clear
-                </Button>
-              )}
-            </div>
-          </fieldset>
-        </form>
 
-        <label className="mb-4 inline-flex items-center gap-2 text-xs font-semibold text-earth">
-          Sort by
-          <select value={priceSort} onChange={(event) => setPriceSort(event.target.value)} className={SEARCH_INPUT}>
-            <option value="">Recommended</option>
-            <option value="ascending">Nightly price: low to high</option>
-            <option value="descending">Nightly price: high to low</option>
-          </select>
-        </label>
+              <Sheet open={filtersOpen} onOpenChange={(open) => {
+                if (open) setFilterDraft({ max_price: search.max_price, amenity: search.amenity });
+                setFiltersOpen(open);
+              }}>
+                <SheetTrigger asChild>
+                  <Button type="button" variant="outline" className="h-10 gap-2 rounded-full border-clay bg-linen text-ink">
+                    <SlidersHorizontal className="size-4" aria-hidden="true" />
+                    Filters
+                    {activeFilters.length > 0 && <span className="rounded-full bg-ink px-1.5 py-0.5 text-[10px] text-linen">{activeFilters.length}</span>}
+                  </Button>
+                </SheetTrigger>
+                <SheetContent className="bg-linen px-5 pt-6 sm:px-6">
+                  <div className="pr-8">
+                    <SheetTitle className="font-display text-xl font-bold">Filters</SheetTitle>
+                    <SheetDescription>Narrow your results by nightly price or amenity.</SheetDescription>
+                  </div>
+                  <form className="flex min-h-0 flex-1 flex-col gap-5 pb-5" onSubmit={(event) => {
+                    event.preventDefault();
+                    applyFilters(filterDraft);
+                  }}>
+                    <fieldset className="space-y-5 overflow-y-auto" disabled={searchStatus === "loading"}>
+                      <label className="block space-y-2 text-sm font-semibold text-ink">
+                        <span>Max nightly price (₹)</span>
+                        <Input type="number" min="0" step="1" placeholder="Any price" value={filterDraft.max_price}
+                          onChange={(event) => setFilterDraft({ ...filterDraft, max_price: event.target.value })} className={SEARCH_INPUT} />
+                      </label>
+                      <label className="block space-y-2 text-sm font-semibold text-ink">
+                        <span>Amenity</span>
+                        <select value={filterDraft.amenity} onChange={(event) => setFilterDraft({ ...filterDraft, amenity: event.target.value })} className={SEARCH_INPUT}>
+                          <option value="">Any amenity</option>
+                          {AMENITIES.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                        </select>
+                      </label>
+                    </fieldset>
+                    <div className="mt-auto flex items-center justify-between gap-2 border-t border-clay pt-4">
+                      <Button type="button" variant="ghost" onClick={() => setFilterDraft(FILTER_DEFAULTS)}>Reset filters</Button>
+                      <Button type="submit" disabled={searchStatus === "loading"} className="rounded-full bg-ink px-5 text-linen">Apply filters</Button>
+                    </div>
+                  </form>
+                </SheetContent>
+              </Sheet>
+            </div>
+          </div>
+          {(activeFilters.length > 0 || searchResults !== null) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-clay/70 pt-3">
+              {activeFilters.map(({ key, label }) => (
+                <button key={key} type="button" disabled={searchStatus === "loading"} onClick={() => applyFilters({ [key]: "" })}
+                  aria-label={`Remove filter: ${label}`} className="inline-flex items-center gap-1.5 rounded-full bg-clay px-3 py-1.5 text-xs font-semibold text-ink hover:bg-sand/45">
+                  {label}<X className="size-3" aria-hidden="true" />
+                </button>
+              ))}
+              {searchResults !== null && <button type="button" onClick={clearSearch} className="rounded-full px-2 py-1.5 text-xs font-semibold text-earth underline underline-offset-4">Clear search</button>}
+            </div>
+          )}
+        </div>
 
         {searchError && (
           <Alert variant="destructive" className="mb-5 border-red-200">
@@ -417,26 +434,6 @@ export default function BrowsePage() {
             <AlertDescription>{searchError}</AlertDescription>
           </Alert>
         )}
-
-        <div className="no-scrollbar mb-7 flex gap-2 overflow-x-auto pb-2">
-          {CATEGORIES.map((name) => {
-            const active = category === name;
-            return (
-              <button
-                key={name}
-                type="button"
-                onClick={() => setCategory(name)}
-                className={`shrink-0 rounded-full border px-4 py-2 text-xs font-semibold transition ${
-                  active
-                    ? "border-earth bg-earth text-linen"
-                    : "border-clay bg-white/60 text-earth hover:border-sand"
-                }`}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
 
         {(status === "loading" || searchStatus === "loading") && <LoadingGrid />}
 
@@ -503,7 +500,7 @@ export default function BrowsePage() {
           ) : (
             <div className="grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
               {visibleListings.map((listing) => (
-                <ListingCard key={listing.id} listing={listing} search={bookingParams} stayNights={stayNights} />
+                <ListingCard key={listing.id} listing={listing} search={bookingParams} stayNights={stayNights} requestedGuests={appliedSearch?.guests} />
               ))}
             </div>
           ))}

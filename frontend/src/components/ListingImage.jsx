@@ -6,7 +6,10 @@ function resolveImageSrc(src) {
   if (typeof src !== "string") {
     return src;
   }
-  // Backend-relative paths such as /images/manali.png live on the API origin.
+  // Legacy catalogue photos are bundled with the frontend.
+  if (src.startsWith("/images/")) {
+    return src;
+  }
   // Absolute and protocol-relative URLs are already complete.
   if (src.startsWith("/") && !src.startsWith("//")) {
     return apiUrl(src);
@@ -14,7 +17,7 @@ function resolveImageSrc(src) {
   return src;
 }
 
-export default function ListingImage({ src, alt, className = "" }) {
+export default function ListingImage({ src, alt, loading, className = "" }) {
   const [failedSrc, setFailedSrc] = useState(null);
   const resolvedSrc = resolveImageSrc(src);
 
@@ -32,6 +35,7 @@ export default function ListingImage({ src, alt, className = "" }) {
     <img
       src={resolvedSrc}
       alt={alt}
+      loading={loading}
       className={className}
       onError={() => setFailedSrc(resolvedSrc)}
     />
