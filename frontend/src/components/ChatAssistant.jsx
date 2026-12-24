@@ -23,8 +23,6 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { apiUrl } from "../apiUrl";
 
-// Markdown rendering is only needed once a reply arrives, so keep its parser
-// out of the initial bundle.
 const Streamdown = lazy(() =>
   import("streamdown").then((module) => ({ default: module.Streamdown }))
 );
@@ -44,10 +42,6 @@ const SUGGESTIONS = [
 const LINK_CLASS =
   "font-medium text-earth underline decoration-sand/70 underline-offset-2 transition hover:text-ink hover:decoration-earth";
 
-/**
- * Only allow in-app paths and ordinary web links. Markdown could otherwise
- * produce a javascript: or data: URL.
- */
 function safeHref(href) {
   if (typeof href !== "string") {
     return null;
@@ -84,10 +78,6 @@ function hasToolPart(message) {
   );
 }
 
-/**
- * Send only plain text from the recent conversation. Tool calls and results
- * are server-owned and re-queried every turn.
- */
 function recentHistory(messages) {
   const textMessages = messages
     .filter((message) => message.role === "user" || message.role === "assistant")
@@ -265,8 +255,6 @@ export default function ChatAssistant({ open, onOpenChange }) {
   const canSend = !busy && input.trim().length > 0;
   const lastIndex = messages.length - 1;
 
-  // Assistant replies link to listing pages. Use React Router for in-app paths
-  // so navigation stays client-side, and close the panel first.
   const markdownComponents = useMemo(
     () => ({
       a({ href, children }) {

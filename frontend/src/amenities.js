@@ -31,8 +31,6 @@ import {
   Wind,
 } from "lucide-react";
 
-// Keep these keys and categories synchronized with backend/app/amenities.py.
-// The backend validates the same 31 snake_case keys.
 export const AMENITY_CATEGORIES = [
   {
     key: "bathroom",
@@ -137,7 +135,7 @@ export const AMENITIES = AMENITY_CATEGORIES.flatMap((category) =>
   })),
 );
 
-export const AMENITY_BY_KEY = Object.fromEntries(
+const AMENITY_BY_KEY = Object.fromEntries(
   AMENITIES.map((amenity) => [amenity.key, amenity]),
 );
 
@@ -148,7 +146,7 @@ export const EMPTY_AMENITIES = Object.fromEntries(
 );
 
 // Fixed featured list shown before the guest opens the full catalogue.
-export const FEATURED_AMENITY_KEYS = [
+const FEATURED_AMENITY_KEYS = [
   "wifi",
   "kitchen",
   "air_conditioning",
@@ -182,10 +180,6 @@ export function amenitiesFromListing(value) {
   return amenities;
 }
 
-/**
- * Return a configured amenity object for guest display, or null when the host
- * has never saved amenities. An all-false object is still a configured object.
- */
 export function configuredAmenities(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;

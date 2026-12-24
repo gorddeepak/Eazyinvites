@@ -1,15 +1,9 @@
 import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 
+import { returnPath } from "../returnPath";
 import { useAuth } from "../auth";
-import AuthShell from "../components/AuthShell";
-
-const labelClass =
-  "block text-[10px] font-bold uppercase tracking-[0.16em] text-sand";
-const inputClass =
-  "mt-1 w-full rounded-xl border border-clay bg-linen px-4 py-3 text-sm text-ink outline-none transition focus:border-earth";
-const buttonClass =
-  "w-full rounded-full bg-earth px-6 py-3 text-sm font-semibold text-linen transition hover:bg-ink disabled:cursor-not-allowed disabled:opacity-60";
+import AuthShell, { labelClass, inputClass, buttonClass } from "../components/AuthShell";
 
 export default function LoginPage() {
   const { user, status, login } = useAuth();
@@ -20,16 +14,11 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Only follow local paths so a crafted link cannot redirect off-site.
-  const requestedPath = searchParams.get("next");
-  const nextPath =
-    requestedPath && requestedPath.startsWith("/") && !requestedPath.startsWith("//")
-      ? requestedPath
-      : "/";
+  const nextPath = returnPath(searchParams);
 
   if (status === "loading") {
     return (
-      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-sand">
+      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-umber">
         Checking your session…
       </p>
     );
@@ -63,7 +52,7 @@ export default function LoginPage() {
       title="Welcome back"
       subtitle="Sign in to your EazyInvites account"
       footerText="Don't have an account?"
-      footerLink="/signup"
+      footerLink={"/signup?next=" + encodeURIComponent(nextPath)}
       footerLabel="Sign up"
     >
       <form className="mt-7 space-y-4" onSubmit={handleSubmit}>

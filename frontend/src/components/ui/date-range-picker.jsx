@@ -1,4 +1,5 @@
 import * as React from "react";
+import { bookingToday } from "../../bookingDates";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { cn } from "cn";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -42,14 +43,9 @@ const FILL_RADIUS = 21.5;
 
 const INSTANT = { duration: 0 };
 
-/** How long the badge sits on a new value before showing it, the way a
- *  tooltip waits before opening. Sweeping across days then reads as one
- *  settled change instead of a counter flickering through every number. */
 const BADGE_DELAY_MS = 120;
 
-/** Presentational statuses for future availability data. UNAVAILABLE,
- *  CONFIRMED and BLOCKED block selection; PENDING stays bookable. */
-export const DATE_STATUS = Object.freeze({
+const DATE_STATUS = Object.freeze({
   AVAILABLE: "available",
   UNAVAILABLE: "unavailable",
   CONFIRMED: "confirmed",
@@ -144,9 +140,6 @@ const formatDateLabel = (date) =>
 const formatNights = (nights) =>
   `${nights} ${nights === 1 ? "night" : "nights"}`;
 
-/** First non-disabled day of the month containing `monthAnchor`, or null if
- *  every day in that month is disabled. Used both for the roving-tabindex
- *  fallback and for PageUp/PageDown landing on a disabled same-day-of-month. */
 function firstEnabledDayInMonth(monthAnchor, isDisabled) {
   const first = startOfMonth(monthAnchor);
   const daysInMonth = new Date(
@@ -161,8 +154,6 @@ function firstEnabledDayInMonth(monthAnchor, isDisabled) {
   return null;
 }
 
-/** A preset's intended range from `anchor`, normalized to local days and
- *  ordered. It is never clamped: callers decide whether it is bookable. */
 function getPresetRange(preset, anchor) {
   const raw = preset.getRange(anchor);
   let start = startOfDay(raw.start);
@@ -171,9 +162,6 @@ function getPresetRange(preset, anchor) {
   return { start, end };
 }
 
-/** First disabled night in `[start, end)`, or null when every occupied night
- *  is bookable. The check-out date is exclusive, so it is never inspected:
- *  a stay may end on a date that is unavailable as a night. */
 function findFirstBlockedNight(start, end, isDisabled) {
   let cursor = startOfDay(start);
   while (compareDays(cursor, end) < 0) {
@@ -183,9 +171,6 @@ function findFirstBlockedNight(start, end, isDisabled) {
   return null;
 }
 
-/** Latest check-out at or before `end` for a stay starting on `start`.
- *  Nights are `[start, end)`, so the first disabled night can still be the
- *  check-out: the guest leaves that morning. `start` must be before `end`. */
 function clampCheckout(start, end, isDisabled) {
   const limit = startOfDay(end);
   let cursor = addDays(startOfDay(start), 1);
@@ -196,8 +181,6 @@ function clampCheckout(start, end, isDisabled) {
   return limit;
 }
 
-/** Weekend snaps to the next Friday (or the anchor itself on a Friday); the
- *  rest count forward from the anchor. */
 export const DEFAULT_DATE_RANGE_PRESETS = [
   {
     id: "weekend",
@@ -224,8 +207,6 @@ export const DEFAULT_DATE_RANGE_PRESETS = [
   },
 ];
 
-/** Text that rolls up when it changes: the old value leaves upward while the
- *  new one rises in from below. */
 function RollingText({
   id,
   reduced,
@@ -320,11 +301,6 @@ function Field({
   );
 }
 
-/**
- * Inline availability calendar built on Devigner UI's Date Range Picker.
- * Ranges are half-open `[check-in, check-out)`; validation, availability and
- * pricing stay outside this component.
- */
 export function DateRangePicker({
   value: controlledValue,
   defaultValue = null,
@@ -364,7 +340,7 @@ export function DateRangePicker({
     onValueChange: handleValueChange,
   });
 
-  const today = React.useMemo(() => startOfDay(new Date()), []);
+  const today = bookingToday();
 
   const [month, setMonth] = useControllableState({
     value: controlledMonth,
@@ -398,13 +374,8 @@ export function DateRangePicker({
   const [selectionNotice, setSelectionNotice] = React.useState("");
   const canHover = useHoverCapable();
   const reduced = !!useReducedMotionPreference();
-  // Per-instance: shared layoutIds would make two pickers on one page trade
-  // circles and underlines.
   const instanceId = React.useId();
 
-  // A disabled date can still be chosen as the check-out of the pending stay
-  // when every occupied night before it is free. Only the first blocked night
-  // qualifies; later blocked dates lie beyond an invalid night.
   const isCheckoutCandidate = React.useCallback(
     (date) => {
       if (!pendingStart || compareDays(date, pendingStart) <= 0) return false;
@@ -423,9 +394,6 @@ export function DateRangePicker({
     () => value?.start ?? today,
   );
   const dayRefs = React.useRef(new Map());
-  // Only keyboard navigation should steal DOM focus; mount and mouse/programmatic
-  // focus just update state so roving tabindex stays in sync without yanking
-  // focus around.
   const focusFromKeyboard = React.useRef(false);
 
   React.useEffect(() => {
@@ -554,9 +522,6 @@ export function DateRangePicker({
 
   const presetAnchor = pendingStart ?? value?.start ?? today;
 
-  /** A preset's intended range, or null when any occupied night in it is
-   *  unavailable. Presets are never clamped to a shorter stay, and the
-   *  exclusive check-out date is not validated as a night. */
   const resolvePreset = (preset, anchor) => {
     const range = getPresetRange(preset, anchor);
     return findFirstBlockedNight(range.start, range.end, isDisabled)
@@ -564,9 +529,6 @@ export function DateRangePicker({
       : range;
   };
 
-  // A preset lights up whenever the committed range is exactly its intended
-  // range from that range's check-in. Compare the unclamped range: clamping
-  // would make longer presets look active for a shorter stay.
   const isPresetActive = (preset) => {
     if (!value) return false;
     const range = getPresetRange(preset, value.start);
@@ -626,8 +588,6 @@ export function DateRangePicker({
       return;
     }
 
-    // A blocked date may still be the check-out of a stay whose occupied
-    // nights are all free; anything further is not a valid target.
     if (direction > 0 && unavailable && !isCheckoutCandidate(date)) return;
 
     const start = direction < 0 ? date : pendingStart;
@@ -652,8 +612,6 @@ export function DateRangePicker({
         : clampCheckout(pendingStart, hoverDate, isDisabled)
       : null;
 
-  // A pending start wins over `value` so a controlled parent that only
-  // accepts complete ranges still sees the first click reflected.
   const previewOther = previewEnd ?? pendingStart;
   const displayRange =
     pendingStart && previewOther
@@ -691,8 +649,6 @@ export function DateRangePicker({
     reduced ? 0 : BADGE_DELAY_MS,
   );
 
-  // The fill grows out of, and retracts back into, the fixed end of the
-  // range. A clear has no fixed end, so it collapses into the middle.
   const lastRange = React.useRef(null);
   if (displayRange && spansNights) lastRange.current = displayRange;
   const enterAnchor = (pendingStart ?? displayRange?.start ?? today).getTime();
@@ -1315,9 +1271,6 @@ function DayCell({
         <AnimatePresence initial={false}>
           {circle && (
             <motion.span
-              // Keyed by role: the same day can turn from the start circle into
-              // the end circle (picking an earlier check-out), and reusing the
-              // element would leave it stuck in the start circle's glide.
               key={circle}
               aria-hidden="true"
               layoutId={circle}

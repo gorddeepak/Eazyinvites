@@ -22,13 +22,14 @@ import {
   DropdownMenuTrigger,
 } from "./components/ui/dropdown-menu";
 import BrowsePage from "./pages/BrowsePage";
-import DetailPage from "./pages/DetailPage";
-import HostDashboardPage from "./pages/HostDashboardPage";
-import ListingFormPage from "./pages/ListingFormPage";
-import LoginPage from "./pages/LoginPage";
-import MyBookingsPage from "./pages/MyBookingsPage";
-import MyListingsPage from "./pages/MyListingsPage";
-import SignupPage from "./pages/SignupPage";
+const DetailPage = lazy(() => import("./pages/DetailPage"));
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const MyBookingsPage = lazy(() => import("./pages/MyBookingsPage"));
+const MyListingsPage = lazy(() => import("./pages/MyListingsPage"));
+const SignupPage = lazy(() => import("./pages/SignupPage"));
+
+const HostDashboardPage = lazy(() => import("./pages/HostDashboardPage"));
+const ListingFormPage = lazy(() => import("./pages/ListingFormPage"));
 
 // Load the chat panel (and its AI SDK) only after the visitor opens it.
 const ChatAssistant = lazy(() => import("./components/ChatAssistant"));
@@ -242,7 +243,7 @@ function SiteFooter({ onOpenChat }) {
             </p>
             <p className="mt-6 flex items-center gap-2 text-[10px] font-bold tracking-[0.22em] text-earth uppercase">
               <span className="h-px w-6 bg-earth/40" />
-              Curated stays, not listings
+              Stays from local hosts
             </p>
           </div>
 
@@ -320,7 +321,7 @@ function SiteFooter({ onOpenChat }) {
         <div className="mt-12 flex flex-col gap-3 border-t border-earth/15 pt-6 text-[11px] text-earth/70 sm:flex-row sm:items-center sm:justify-between">
           <p>© {year} EazyInvites. All rights reserved.</p>
           <p className="text-[10px] font-semibold tracking-[0.2em] uppercase">
-            Stays &amp; hotels, thoughtfully curated
+            Find a stay that suits you
           </p>
         </div>
       </div>
@@ -358,21 +359,29 @@ export default function App() {
     <div className="flex min-h-screen flex-col bg-linen text-ink">
       <SiteHeader searchSlotRef={setSearchSlot} />
       <main className="flex-1">
-        <Routes>
-          <Route path="/" element={<BrowsePage searchSlot={searchSlot} />} />
-          <Route path="/listings/new" element={<ListingFormPage />} />
-          <Route
-            path="/listings/:listingId/edit"
-            element={<ListingFormPage />}
-          />
-          <Route path="/listings/:listingId" element={<DetailPage />} />
-          <Route path="/my-bookings" element={<MyBookingsPage />} />
-          <Route path="/my-listings" element={<MyListingsPage />} />
-          <Route path="/host/dashboard" element={<HostDashboardPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/signup" element={<SignupPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+        <Suspense
+          fallback={
+            <p role="status" className="px-6 py-12 text-center text-earth">
+              Loading page…
+            </p>
+          }
+        >
+          <Routes>
+            <Route path="/" element={<BrowsePage searchSlot={searchSlot} />} />
+            <Route path="/listings/new" element={<ListingFormPage />} />
+            <Route
+              path="/listings/:listingId/edit"
+              element={<ListingFormPage />}
+            />
+            <Route path="/listings/:listingId" element={<DetailPage />} />
+            <Route path="/my-bookings" element={<MyBookingsPage />} />
+            <Route path="/my-listings" element={<MyListingsPage />} />
+            <Route path="/host/dashboard" element={<HostDashboardPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
       </main>
       <SiteFooter onOpenChat={openChat} />
 

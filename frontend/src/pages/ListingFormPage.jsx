@@ -127,8 +127,6 @@ export default function ListingFormPage() {
         if (!active) return;
 
         if (!listing.owner || listing.owner.id !== user.id) {
-          // The API returns 404 for other people's listings; match that so the
-          // page does not confirm that someone else's listing exists.
           setLoadStatus("notfound");
           return;
         }
@@ -329,9 +327,6 @@ export default function ListingFormPage() {
       errors.images = "Please add at least one photo for your listing.";
     }
 
-    // New listings always provide their capacity. When editing, an empty
-    // field means "leave the saved value unchanged", which keeps legacy
-    // listings editable without inventing values for them.
     const capacityRequired = !editing;
     const capacityRules = [
       ["max_guests", 1, "Enter at least 1 guest."],
@@ -546,14 +541,10 @@ export default function ListingFormPage() {
       }
     }
     if (!editing) {
-      // Photos are uploaded before the listing exists. Sending the ordered
-      // array preserves the cover and the host's chosen order.
       payload.images = images.map(({ url, filename }) => ({ url, filename }));
       // A new listing always saves the complete amenity catalogue.
       payload.amenities = amenities;
     } else if (amenitiesDirty) {
-      // Unrelated edits omit the field so an older listing keeps its saved
-      // amenities, including a listing that has never configured any.
       payload.amenities = amenities;
     }
 
@@ -867,6 +858,11 @@ export default function ListingFormPage() {
           </div>
         </div>
 
+        {editing && (
+          <p className="text-sm text-ink">
+            Photo changes save immediately, even if you cancel other edits.
+          </p>
+        )}
         <PropertyPhotos
           images={images}
           maxImages={MAX_LISTING_IMAGES}

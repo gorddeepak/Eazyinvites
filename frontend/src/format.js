@@ -1,3 +1,5 @@
+import { parseDateOnly } from "./bookingDates.js";
+
 export function formatPrice(price) {
   if (typeof price !== "number") {
     return "Price unavailable";
@@ -28,16 +30,7 @@ export function formatDate(date, options = {}) {
 }
 
 export function formatDateOnly(value, options = {}) {
-  const match =
-    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
-  if (!match) {
-    return "—";
-  }
-
-  return formatDate(
-    new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
-    options,
-  );
+  return formatDate(parseDateOnly(value), options);
 }
 
 export function formatTimestamp(value) {

@@ -1,25 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import {
-  nightsBetween,
-  startOfDay,
-  startOfMonth,
-} from "devignerui/date-range";
+import { nightsBetween, startOfMonth } from "devignerui/date-range";
 import {
   CalendarDays,
   CalendarRange,
   CheckCircle2,
   Clock3,
   Loader2,
-  Mail,
-  MessageSquare,
-  Phone,
   RefreshCw,
   Trash2,
   Users,
   X,
 } from "lucide-react";
-
 import {
   acceptHostBooking,
   cancelHostBooking,
@@ -28,10 +20,13 @@ import {
   getHostBlockedDates,
   getHostBookings,
   getHostListings,
+  getListingAvailability,
   rejectHostBooking,
 } from "../api";
 import { useAuth } from "../auth";
 import {
+  bookingToday,
+  calendarWindow,
   getHostDateStatus,
   parseDateOnly,
   rangeHasUnavailableNights,
@@ -49,55 +44,10 @@ import {
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
 import { AvailabilityCalendar } from "../components/ui/date-range-picker";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "../components/ui/sheet";
-import {
-  formatAmount,
-  formatDate,
-  formatDateOnly,
-  formatPrice,
-  formatTimestamp,
-} from "../format";
+import { formatDate, formatDateOnly, formatPrice, formatTimestamp } from "../format";
+import { BookingCard, BookingDetailsSheet } from "../components/HostBookings";
 
-// The host API caps a booking response at 500. Loading the property's dataset
-// once keeps metrics, the booking list and the calendar consistent, and month
-// navigation never needs a second window request.
 const BOOKING_LIMIT = 500;
-
-const BOOKING_STATUS = {
-  pending: {
-    label: "Pending request",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  confirmed: {
-    label: "Confirmed",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-  rejected: {
-    label: "Rejected",
-    className: "border-red-200 bg-red-50 text-red-700",
-  },
-  cancelled: {
-    label: "Cancelled",
-    className: "border-clay bg-clay/60 text-earth",
-  },
-};
-
-const PAYMENT_STATUS = {
-  unpaid: {
-    label: "Payment unpaid",
-    className: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  paid: {
-    label: "Payment paid",
-    className: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-};
 
 const BLOCK_REASONS = [
   { value: "maintenance", label: "Maintenance" },
@@ -165,8 +115,6 @@ function describeError(error, fallback) {
   return error?.message || fallback;
 }
 
-// 409 means the booking moved on or its dates became unavailable; 503 can mean
-// the availability guards are not ready. Never surface raw API detail here.
 function describeBookingActionError(error) {
   if (error?.status === 401) {
     return "Your session has expired. Sign in again to manage bookings.";
@@ -178,9 +126,6 @@ function describeBookingActionError(error) {
     return "This booking could not be found. The booking list has been refreshed.";
   }
   if (error?.status === 409) {
-    // A 409 can also mean the dates became unavailable (for example a manual
-    // block was added while the request was pending). Surface the conflict
-    // instead of implying the booking changed status.
     if (Array.isArray(error.conflicts) && error.conflicts.length > 0) {
       const ranges = error.conflicts
         .map(
@@ -194,10 +139,10 @@ function describeBookingActionError(error) {
       );
       return `${reason}. Conflicting dates: ${ranges}. The booking is still pending.`;
     }
-    return "This booking can no longer be updated. It may have already been accepted, rejected or cancelled. The latest booking data has been refreshed.";
+    return error.message || "This booking can no longer be updated.";
   }
   if (error?.status === 503) {
-    return "Booking actions are temporarily unavailable. Please try again later.";
+    return error.message || "Booking actions are temporarily unavailable. Please try again later.";
   }
   if (!error?.status) {
     return "We couldn't reach the server. Check your connection and try again.";
@@ -205,21 +150,6 @@ function describeBookingActionError(error) {
   return "We couldn't update this booking. Please try again.";
 }
 
-
-function StatusBadge({ kind, value }) {
-  const source = kind === "payment" ? PAYMENT_STATUS : BOOKING_STATUS;
-  const entry = source[value] || {
-    label: value || "Unknown",
-    className: "border-clay bg-linen text-earth",
-  };
-  return (
-    <span
-      className={`inline-flex rounded-full border px-3 py-1 text-[11px] font-semibold ${entry.className}`}
-    >
-      {entry.label}
-    </span>
-  );
-}
 
 function MetricCard({ icon: Icon, label, value, hint, tone }) {
   const tones = {
@@ -235,17 +165,6 @@ function MetricCard({ icon: Icon, label, value, hint, tone }) {
       </div>
       <p className="mt-2 font-display text-3xl font-bold">{value}</p>
       <p className="mt-1 text-xs opacity-80">{hint}</p>
-    </div>
-  );
-}
-
-function Detail({ label, children }) {
-  return (
-    <div>
-      <dt className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
-        {label}
-      </dt>
-      <dd className="mt-0.5 font-semibold text-earth">{children}</dd>
     </div>
   );
 }
@@ -289,346 +208,6 @@ function PropertySkeleton() {
   );
 }
 
-function BookingActions({
-  booking,
-  action,
-  disabled,
-  onAccept,
-  onReject,
-  onCancel,
-}) {
-  if (booking.status !== "pending" && booking.status !== "confirmed") {
-    return null;
-  }
-
-  const pending = booking.status === "pending";
-  const baseClass =
-    "inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60";
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      {pending ? (
-        <>
-          <button
-            type="button"
-            onClick={() => onAccept(booking)}
-            disabled={disabled}
-            className={`${baseClass} bg-earth text-linen hover:bg-ink`}
-          >
-            {action === "accept" && (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            )}
-            {action === "accept" ? "Accepting…" : "Accept"}
-          </button>
-          <button
-            type="button"
-            onClick={() => onReject(booking)}
-            disabled={disabled}
-            className={`${baseClass} border border-red-200 text-red-700 hover:bg-red-50`}
-          >
-            {action === "reject" && (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            )}
-            {action === "reject" ? "Rejecting…" : "Reject"}
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          onClick={() => onCancel(booking)}
-          disabled={disabled}
-          className={`${baseClass} border border-red-200 text-red-700 hover:bg-red-50`}
-        >
-          {action === "cancel" && (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-          )}
-          {action === "cancel" ? "Cancelling…" : "Cancel booking"}
-        </button>
-      )}
-    </div>
-  );
-}
-
-function BookingCard({
-  booking,
-  onOpen,
-  onAccept,
-  onReject,
-  onCancel,
-  action,
-  actionsDisabled,
-}) {
-  const guest = booking.guest_name || "Guest";
-  const hasActions =
-    booking.status === "pending" || booking.status === "confirmed";
-  return (
-    <article className="rounded-3xl border border-clay bg-white/70 p-5 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-            Guest
-          </p>
-          <h3 className="mt-1 truncate font-display text-lg font-bold text-ink">
-            {guest}
-          </h3>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <StatusBadge kind="booking" value={booking.status} />
-          <StatusBadge kind="payment" value={booking.payment_status} />
-        </div>
-      </div>
-
-      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm sm:grid-cols-4">
-        <Detail label="Check-in">{formatDateOnly(booking.check_in)}</Detail>
-        <Detail label="Check-out">{formatDateOnly(booking.check_out)}</Detail>
-        <Detail label="Nights">
-          {typeof booking.total_nights === "number"
-            ? booking.total_nights
-            : "—"}
-        </Detail>
-        <Detail label="Guests">
-          {typeof booking.guests === "number" ? booking.guests : "—"}
-        </Detail>
-      </dl>
-
-      {booking.guest_message && (
-        <p className="mt-4 line-clamp-2 rounded-2xl border border-clay bg-linen/70 px-4 py-3 text-sm text-earth">
-          {booking.guest_message}
-        </p>
-      )}
-
-      <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-clay pt-4">
-        <div>
-          <p className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
-            Total at booking
-          </p>
-          <p className="mt-0.5 font-display text-xl font-bold text-ink">
-            {formatAmount(booking.total_amount)}
-          </p>
-          <p className="text-[11px] text-sand">
-            {formatAmount(booking.price_per_night)} per night ·{" "}
-            {booking.currency || "INR"}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => onOpen(booking)}
-          className="rounded-full border border-clay px-4 py-2 text-xs font-semibold text-earth transition hover:border-sand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sand"
-        >
-          View details
-        </button>
-      </div>
-
-      {hasActions && (
-        <div className="mt-4 border-t border-clay pt-4">
-          <BookingActions
-            booking={booking}
-            action={action}
-            disabled={actionsDisabled}
-            onAccept={onAccept}
-            onReject={onReject}
-            onCancel={onCancel}
-          />
-        </div>
-      )}
-    </article>
-  );
-}
-
-function BookingDetailsSheet({
-  booking,
-  onOpenChange,
-  onAccept,
-  onReject,
-  onCancel,
-  action,
-  actionsDisabled,
-  actionError,
-  actionErrorStatus,
-}) {
-  const open = Boolean(booking);
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        className="w-full overflow-y-auto sm:max-w-lg"
-      >
-        {booking && (
-          <>
-            <SheetHeader className="border-b border-clay">
-              <SheetDescription>Booking details</SheetDescription>
-              <SheetTitle className="font-display text-xl font-bold">
-                {booking.guest_name || "Guest"}
-              </SheetTitle>
-              <div className="flex flex-wrap gap-2 pt-1">
-                <StatusBadge kind="booking" value={booking.status} />
-                <StatusBadge kind="payment" value={booking.payment_status} />
-              </div>
-            </SheetHeader>
-
-            <div className="space-y-6 px-4 pb-8">
-              {actionError && (
-                <div
-                  role="alert"
-                  className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700"
-                >
-                  <p>{actionError}</p>
-                  {actionErrorStatus === 401 && (
-                    <Link
-                      to="/login?next=%2Fhost%2Fdashboard"
-                      className="mt-1 inline-block font-semibold underline underline-offset-4"
-                    >
-                      Sign in again
-                    </Link>
-                  )}
-                </div>
-              )}
-              <section>
-                <h3 className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-                  Stay
-                </h3>
-                <dl className="mt-3 grid grid-cols-2 gap-4 text-sm">
-                  <Detail label="Check-in">
-                    {formatDateOnly(booking.check_in)}
-                  </Detail>
-                  <Detail label="Check-out">
-                    {formatDateOnly(booking.check_out)}
-                  </Detail>
-                  <Detail label="Nights">
-                    {typeof booking.total_nights === "number"
-                      ? booking.total_nights
-                      : "—"}
-                  </Detail>
-                  <Detail label="Guests">
-                    {typeof booking.guests === "number"
-                      ? booking.guests
-                      : "—"}
-                  </Detail>
-                </dl>
-              </section>
-
-              <section>
-                <h3 className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-                  Guest contact
-                </h3>
-                <div className="mt-3 space-y-2 text-sm text-earth">
-                  {booking.guest_email ? (
-                    <a
-                      href={`mailto:${booking.guest_email}`}
-                      className="flex items-center gap-2 font-semibold underline-offset-4 hover:text-ink hover:underline"
-                    >
-                      <Mail className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{booking.guest_email}</span>
-                    </a>
-                  ) : (
-                    <p className="flex items-center gap-2 text-sand">
-                      <Mail className="size-4" aria-hidden="true" />
-                      Email not provided
-                    </p>
-                  )}
-                  {booking.guest_phone ? (
-                    <a
-                      href={`tel:${booking.guest_phone}`}
-                      className="flex items-center gap-2 font-semibold underline-offset-4 hover:text-ink hover:underline"
-                    >
-                      <Phone className="size-4 shrink-0" aria-hidden="true" />
-                      {booking.guest_phone}
-                    </a>
-                  ) : (
-                    <p className="flex items-center gap-2 text-sand">
-                      <Phone className="size-4" aria-hidden="true" />
-                      Phone not provided
-                    </p>
-                  )}
-                </div>
-                {booking.guest_message ? (
-                  <blockquote className="mt-4 rounded-2xl border border-clay bg-linen/70 px-4 py-3 text-sm text-earth">
-                    <MessageSquare
-                      className="mb-1 size-4 text-sand"
-                      aria-hidden="true"
-                    />
-                    {booking.guest_message}
-                  </blockquote>
-                ) : (
-                  <p className="mt-4 text-xs text-sand">
-                    The guest did not include a message.
-                  </p>
-                )}
-              </section>
-
-              <section>
-                <h3 className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-                  Price at booking
-                </h3>
-                <dl className="mt-3 grid grid-cols-2 gap-4 text-sm">
-                  <Detail label="Per night">
-                    {formatAmount(booking.price_per_night)}
-                  </Detail>
-                  <Detail label="Total">
-                    {formatAmount(booking.total_amount)}
-                  </Detail>
-                  <Detail label="Currency">{booking.currency || "INR"}</Detail>
-                  <Detail label="Payment">
-                    {PAYMENT_STATUS[booking.payment_status]?.label ||
-                      booking.payment_status ||
-                      "—"}
-                  </Detail>
-                </dl>
-                <p className="mt-2 text-[11px] text-sand">
-                  This is the snapshot saved when the request was created. Later
-                  listing price changes do not affect it.
-                </p>
-              </section>
-
-              <section>
-                <h3 className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-                  Timeline
-                </h3>
-                <dl className="mt-3 grid gap-3 text-sm">
-                  <Detail label="Requested">
-                    {formatTimestamp(booking.created_at)}
-                  </Detail>
-                  {booking.responded_at && (
-                    <Detail label="Responded">
-                      {formatTimestamp(booking.responded_at)}
-                    </Detail>
-                  )}
-                </dl>
-              </section>
-
-              {(booking.status === "pending" ||
-                booking.status === "confirmed") && (
-                <section className="border-t border-clay pt-5">
-                  <h3 className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
-                    {booking.status === "pending"
-                      ? "Respond to this request"
-                      : "Manage this booking"}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-sand">
-                    {booking.status === "pending"
-                      ? "Accepting confirms these nights and automatically rejects overlapping pending requests. Rejecting leaves the dates available."
-                      : "Cancelling releases these dates so other guests can book them. EazyInvites does not process payments or refunds."}
-                  </p>
-                  <div className="mt-3">
-                    <BookingActions
-                      booking={booking}
-                      action={action}
-                      disabled={actionsDisabled}
-                      onAccept={onAccept}
-                      onReject={onReject}
-                      onCancel={onCancel}
-                    />
-                  </div>
-                </section>
-              )}
-            </div>
-          </>
-        )}
-      </SheetContent>
-    </Sheet>
-  );
-}
-
 function BlockForm({
   range,
   reason,
@@ -638,6 +217,7 @@ function BlockForm({
   onSubmit,
   onClear,
   submitting,
+  canSubmit,
   error,
   conflicts,
 }) {
@@ -674,7 +254,7 @@ function BlockForm({
       )}
 
       {!range ? (
-        <p className="mt-3 text-sm leading-relaxed text-sand">
+        <p className="mt-3 text-sm leading-relaxed text-umber">
           Select an available check-in and check-out range on the calendar.
           Confirmed bookings and existing blocks cannot be included, and the
           checkout day stays available for the next guest.
@@ -682,19 +262,19 @@ function BlockForm({
       ) : (
         <form onSubmit={onSubmit} className="mt-3 space-y-4">
           <div className="rounded-2xl border border-clay bg-linen px-4 py-3">
-            <p className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
+            <p className="text-[10px] font-bold tracking-[0.14em] text-umber uppercase">
               Selected range
             </p>
             <p className="mt-1 text-sm font-semibold text-ink">
               {formatDate(range.start)} → {formatDate(range.end)}
             </p>
-            <p className="mt-0.5 text-xs text-sand">
+            <p className="mt-0.5 text-xs text-umber">
               {formatNights(nights)} · checkout day remains available
             </p>
           </div>
 
           <label className="block">
-            <span className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
+            <span className="text-[10px] font-bold tracking-[0.14em] text-umber uppercase">
               Reason
             </span>
             <select
@@ -711,7 +291,7 @@ function BlockForm({
           </label>
 
           <label className="block">
-            <span className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
+            <span className="text-[10px] font-bold tracking-[0.14em] text-umber uppercase">
               Note (optional)
             </span>
             <textarea
@@ -722,7 +302,7 @@ function BlockForm({
               placeholder="Bathroom renovation, family visit, another platform…"
               className="mt-1 w-full resize-y rounded-xl border border-clay bg-linen px-3 py-2.5 text-sm text-ink outline-none transition focus:border-earth"
             />
-            <span className="mt-1 block text-right text-[10px] text-sand">
+            <span className="mt-1 block text-right text-[10px] text-umber">
               {note.length}/1000
             </span>
           </label>
@@ -730,7 +310,7 @@ function BlockForm({
           <div className="flex flex-wrap gap-2">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !canSubmit}
               className="flex-1 rounded-full bg-earth px-4 py-2.5 text-sm font-semibold text-linen transition hover:bg-ink disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? "Blocking…" : "Block these dates"}
@@ -769,7 +349,7 @@ function BlockedDatesList({
       </div>
 
       {blocks.length === 0 ? (
-        <p className="mt-3 text-sm leading-relaxed text-sand">
+        <p className="mt-3 text-sm leading-relaxed text-umber">
           No manual blocks yet. Select dates on the calendar to close them for
           guests without changing any booking.
         </p>
@@ -794,14 +374,14 @@ function BlockedDatesList({
                   {formatDateOnly(block.start_date)} →{" "}
                   {formatDateOnly(block.end_date)}
                 </p>
-                <p className="mt-0.5 text-xs text-sand">
+                <p className="mt-0.5 text-xs text-umber">
                   {REASON_LABELS[block.reason] || block.reason}
                   {nights !== null ? ` · ${formatNights(nights)}` : ""}
                 </p>
                 {block.note && (
                   <p className="mt-1 text-xs text-earth">{block.note}</p>
                 )}
-                <p className="mt-1 text-[10px] tracking-[0.12em] text-sand uppercase">
+                <p className="mt-1 text-[10px] tracking-[0.12em] text-umber uppercase">
                   Added {formatTimestamp(block.created_at)}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -851,17 +431,24 @@ export default function HostDashboardPage() {
     errorStatus: null,
   });
   const loadToken = useRef(0);
-  // Tracks the property currently shown so a slow refresh for a previously
-  // selected property can never overwrite the new property's data.
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
 
   const [section, setSection] = useState("calendar");
   const [filter, setFilter] = useState("all");
   const [calendarMonth, setCalendarMonth] = useState(() =>
-    startOfMonth(new Date()),
+    startOfMonth(bookingToday()),
   );
+  const [calendar, setCalendar] = useState(null);
+  const [calendarRevision, setCalendarRevision] = useState(0);
+  const archived = listingsState.data.find((item) => item.id === selectedId)?.archived;
+  const activeSection = archived ? "bookings" : section;
   const [selectedRange, setSelectedRange] = useState(null);
+  const { start: calendarStart, end: calendarEnd } = calendarWindow(calendarMonth, selectedRange);
+  const calendarKey = [selectedId, calendarStart, calendarEnd, calendarRevision].join("|");
+  const currentCalendar = calendar?.key === calendarKey ? calendar : null;
+  const calendarReady = Boolean(currentCalendar?.ranges);
+
   const [focusedBlockId, setFocusedBlockId] = useState(null);
 
   const [blockReason, setBlockReason] = useState("maintenance");
@@ -880,7 +467,7 @@ export default function HostDashboardPage() {
   const [bookingAction, setBookingAction] = useState(null);
   const [bookingToCancel, setBookingToCancel] = useState(null);
 
-  const today = useMemo(() => startOfDay(new Date()), []);
+  const today = bookingToday();
 
   useEffect(() => {
     if (!user) {
@@ -935,7 +522,9 @@ export default function HostDashboardPage() {
     const token = loadToken.current + 1;
     loadToken.current = token;
 
-    if (!silent) {
+    if (silent) {
+      setCalendarRevision((revision) => revision + 1);
+    } else {
       setProperty({
         status: "loading",
         bookings: [],
@@ -955,6 +544,7 @@ export default function HostDashboardPage() {
       }
       const data = {
         bookings: Array.isArray(bookings) ? bookings : [],
+        more: bookings.length === BOOKING_LIMIT,
         blocks: Array.isArray(blocks) ? blocks : [],
       };
       setProperty({
@@ -996,8 +586,46 @@ export default function HostDashboardPage() {
     loadProperty(selectedId);
   }, [selectedId, loadProperty]);
 
-  // A different property must never inherit the previous one's selected dates,
-  // focused block, open booking details or action errors.
+  useEffect(() => {
+    if (!selectedId || archived) return undefined;
+
+    let active = true;
+    Promise.all([
+      getListingAvailability(selectedId, calendarStart, calendarEnd),
+      getHostBookings(selectedId, {
+        startDate: calendarStart,
+        endDate: calendarEnd,
+        status: "pending",
+        limit: BOOKING_LIMIT,
+      }),
+    ])
+      .then(([availability, pending]) => {
+        if (!active) return;
+        setCalendar({
+          key: calendarKey,
+          ranges: [
+            ...availability.unavailable_ranges,
+            ...pending.map((booking) => ({
+              start_date: booking.check_in,
+              end_date: booking.check_out,
+              status: "pending",
+            })),
+          ],
+        });
+      })
+      .catch((error) => {
+        if (!active) return;
+        setCalendar({
+          key: calendarKey,
+          error: describeError(error, "We couldn't load calendar availability."),
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedId, calendarStart, calendarEnd, calendarKey, archived]);
+
   useEffect(() => {
     setSelectedRange(null);
     setFocusedBlockId(null);
@@ -1036,29 +664,14 @@ export default function HostDashboardPage() {
   const showStaleBanner = property.status === "error" && hasData;
   const propertyLoaded = property.status === "ready" || hasData;
 
-  const pendingBookings = useMemo(
-    () => bookings.filter((booking) => booking.status === "pending"),
-    [bookings],
-  );
-  const confirmedBookings = useMemo(
-    () => bookings.filter((booking) => booking.status === "confirmed"),
-    [bookings],
-  );
-
-  const filterCounts = useMemo(
-    () => ({
-      all: bookings.length,
-      pending: bookings.filter((booking) => booking.status === "pending")
-        .length,
-      confirmed: bookings.filter((booking) => booking.status === "confirmed")
-        .length,
-      closed: bookings.filter(
-        (booking) =>
-          booking.status === "rejected" || booking.status === "cancelled",
-      ).length,
-    }),
-    [bookings],
-  );
+  const filterCounts = useMemo(() => {
+    const counts = { all: bookings.length, pending: 0, confirmed: 0, closed: 0 };
+    for (const { status } of bookings) {
+      if (status === "pending" || status === "confirmed") counts[status]++;
+      else if (status === "rejected" || status === "cancelled") counts.closed++;
+    }
+    return counts;
+  }, [bookings]);
 
   const activeFilter =
     FILTERS.find((entry) => entry.id === filter) || FILTERS[0];
@@ -1067,44 +680,7 @@ export default function HostDashboardPage() {
     [bookings, activeFilter],
   );
 
-  // Only confirmed stays and manual blocks occupy nights. Pending requests are
-  // shown so the host can plan, but they stay selectable. Rejected and
-  // cancelled bookings never reach the calendar.
-  const calendarRanges = useMemo(() => {
-    const ranges = [];
-    for (const booking of bookings) {
-      if (booking.status === "confirmed") {
-        ranges.push({
-          start_date: booking.check_in,
-          end_date: booking.check_out,
-          status: "confirmed",
-        });
-      } else if (booking.status === "pending") {
-        ranges.push({
-          start_date: booking.check_in,
-          end_date: booking.check_out,
-          status: "pending",
-        });
-      }
-    }
-    for (const block of blocks) {
-      ranges.push({
-        start_date: block.start_date,
-        end_date: block.end_date,
-        status: "blocked",
-      });
-    }
-    return ranges;
-  }, [bookings, blocks]);
-
-  const blockingRanges = useMemo(
-    () =>
-      calendarRanges.filter(
-        (range) => range.status === "confirmed" || range.status === "blocked",
-      ),
-    [calendarRanges],
-  );
-
+  const calendarRanges = currentCalendar?.ranges;
   const getDateStatus = useCallback(
     (date) => getHostDateStatus(date, calendarRanges),
     [calendarRanges],
@@ -1145,9 +721,31 @@ export default function HostDashboardPage() {
     ? rangeHasUnavailableNights(
         selectedRange.start,
         selectedRange.end,
-        blockingRanges,
+        calendarRanges,
       )
     : false;
+
+  async function loadOlderBookings() {
+    const token = loadToken.current;
+    setProperty((current) => ({ ...current, paging: true }));
+    try {
+      const older = await getHostBookings(selectedId, {
+        limit: BOOKING_LIMIT,
+        before: bookings.at(-1).id,
+      });
+      if (token !== loadToken.current || selectedIdRef.current !== selectedId) return;
+      setProperty((current) => ({
+        ...current,
+        bookings: [...current.bookings, ...older],
+        more: older.length === BOOKING_LIMIT,
+        paging: false,
+      }));
+    } catch (error) {
+      if (token !== loadToken.current || selectedIdRef.current !== selectedId) return;
+      setProperty((current) => ({ ...current, paging: false }));
+      setActionError(describeError(error, "Couldn’t load older bookings."));
+    }
+  }
 
   function handlePropertyChange(event) {
     const next = event.target.value;
@@ -1176,7 +774,7 @@ export default function HostDashboardPage() {
 
   async function handleCreateBlock(event) {
     event.preventDefault();
-    if (!selectedId || !selectedRange || blockSubmitting) return;
+    if (!selectedId || !selectedRange || !calendarReady || blockSubmitting) return;
 
     if (selectedNights < 1) {
       setBlockError("Choose a check-out date after the check-in date.");
@@ -1275,8 +873,6 @@ export default function HostDashboardPage() {
         await cancelHostBooking(id, booking.id);
       }
 
-      // Refetch so statistics, the calendar and any bookings the backend
-      // changed (for example auto-rejected overlaps) stay in sync.
       if (selectedIdRef.current !== id) return;
       const data = await loadProperty(id, { silent: true });
       if (selectedIdRef.current !== id) return;
@@ -1299,8 +895,6 @@ export default function HostDashboardPage() {
       setActionErrorStatus(error.status ?? null);
       setActionErrorBookingId(booking.id);
 
-      // The booking or listing may have changed elsewhere; pull the latest
-      // state so the UI stops showing a stale action.
       if (error.status === 404 || error.status === 409) {
         const data = await loadProperty(id, { silent: true });
         if (selectedIdRef.current !== id) return;
@@ -1328,7 +922,7 @@ export default function HostDashboardPage() {
 
   if (authStatus === "loading") {
     return (
-      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-sand">
+      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-umber">
         Checking your session…
       </p>
     );
@@ -1342,13 +936,13 @@ export default function HostDashboardPage() {
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-[10px] font-bold tracking-[0.2em] text-sand uppercase">
+          <p className="text-[10px] font-bold tracking-[0.2em] text-umber uppercase">
             Hosting
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold text-ink sm:text-4xl">
             Host dashboard
           </h1>
-          <p className="mt-2 max-w-2xl text-sm text-sand">
+          <p className="mt-2 max-w-2xl text-sm text-umber">
             Review booking requests and manage the availability of the stays you
             own.
           </p>
@@ -1419,7 +1013,7 @@ export default function HostDashboardPage() {
           <p className="font-display text-xl font-semibold text-ink">
             We couldn't load your properties
           </p>
-          <p className="mx-auto mt-2 max-w-md text-sm text-sand">
+          <p className="mx-auto mt-2 max-w-md text-sm text-umber">
             {listingsState.error}
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-3">
@@ -1445,13 +1039,13 @@ export default function HostDashboardPage() {
       {listingsState.status === "ready" && listings.length === 0 && (
         <div className="mt-8 rounded-3xl border border-clay bg-white/60 px-6 py-14 text-center">
           <CalendarRange
-            className="mx-auto size-8 text-sand"
+            className="mx-auto size-8 text-umber"
             aria-hidden="true"
           />
           <p className="mt-4 font-display text-xl font-semibold text-ink">
             You don't have any properties yet.
           </p>
-          <p className="mx-auto mt-2 max-w-md text-sm text-sand">
+          <p className="mx-auto mt-2 max-w-md text-sm text-umber">
             Create a property first, then come back here to manage its
             availability and review booking requests.
           </p>
@@ -1485,13 +1079,13 @@ export default function HostDashboardPage() {
                   />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[10px] font-bold tracking-[0.16em] text-sand uppercase">
+                  <p className="text-[10px] font-bold tracking-[0.16em] text-umber uppercase">
                     Selected property
                   </p>
                   <h2 className="mt-0.5 truncate font-display text-xl font-bold text-ink">
-                    {selectedListing.title || "Untitled stay"}
+                    {selectedListing.title || "Untitled stay"}{archived ? " (archived)" : ""}
                   </h2>
-                  <p className="truncate text-xs text-sand">
+                  <p className="truncate text-xs text-umber">
                     {[selectedListing.location, selectedListing.country]
                       .filter(Boolean)
                       .join(", ") || "Location unavailable"}
@@ -1504,17 +1098,18 @@ export default function HostDashboardPage() {
 
               {listings.length > 1 && (
                 <label className="block w-full sm:w-72">
-                  <span className="text-[10px] font-bold tracking-[0.14em] text-sand uppercase">
+                  <span className="text-[10px] font-bold tracking-[0.14em] text-umber uppercase">
                     Switch property
                   </span>
                   <select
                     value={selectedId ?? ""}
+                    disabled={blockSubmitting || Boolean(deletingBlockId || bookingAction)}
                     onChange={handlePropertyChange}
                     className="mt-1 w-full rounded-xl border border-clay bg-linen px-3 py-2.5 text-sm text-ink outline-none transition focus:border-earth"
                   >
                     {listings.map((listing) => (
                       <option key={listing.id} value={listing.id}>
-                        {listing.title || "Untitled stay"}
+                        {listing.title || "Untitled stay"}{listing.archived ? " (archived)" : ""}
                       </option>
                     ))}
                   </select>
@@ -1588,15 +1183,15 @@ export default function HostDashboardPage() {
                 <MetricCard
                   icon={Clock3}
                   label="Pending requests"
-                  value={pendingBookings.length}
-                  hint="Awaiting your review"
+                  value={filterCounts.pending}
+                  hint={property.more ? "Among loaded requests" : "Awaiting your review"}
                   tone="amber"
                 />
                 <MetricCard
                   icon={CheckCircle2}
                   label="Confirmed bookings"
-                  value={confirmedBookings.length}
-                  hint="Occupied nights on the calendar"
+                  value={filterCounts.confirmed}
+                  hint="Confirmed stays among recent requests"
                   tone="emerald"
                 />
                 <MetricCard
@@ -1607,9 +1202,8 @@ export default function HostDashboardPage() {
                   tone="red"
                 />
               </div>
-              <p className="mt-2 text-xs text-sand">
+              <p className="mt-2 text-xs text-umber">
                 Metrics are for {selectedListing.title || "this property"} only.
-                Payment and revenue reporting are not part of this phase.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
@@ -1621,10 +1215,11 @@ export default function HostDashboardPage() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={section === "calendar"}
+                    disabled={archived}
+                    aria-selected={activeSection === "calendar"}
                     onClick={() => setSection("calendar")}
                     className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
-                      section === "calendar"
+                      activeSection === "calendar"
                         ? "bg-earth text-linen"
                         : "text-earth hover:bg-clay/60"
                     }`}
@@ -1635,10 +1230,10 @@ export default function HostDashboardPage() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={section === "bookings"}
+                    aria-selected={activeSection === "bookings"}
                     onClick={() => setSection("bookings")}
                     className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition ${
-                      section === "bookings"
+                      activeSection === "bookings"
                         ? "bg-earth text-linen"
                         : "text-earth hover:bg-clay/60"
                     }`}
@@ -1647,7 +1242,7 @@ export default function HostDashboardPage() {
                     Bookings
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] ${
-                        section === "bookings"
+                        activeSection === "bookings"
                           ? "bg-linen/20 text-linen"
                           : "bg-clay text-earth"
                       }`}
@@ -1658,13 +1253,13 @@ export default function HostDashboardPage() {
                 </div>
 
                 {property.status === "loading" && (
-                  <span className="text-xs text-sand">
+                  <span className="text-xs text-umber">
                     Refreshing property data…
                   </span>
                 )}
               </div>
 
-              {section === "calendar" ? (
+              {activeSection === "calendar" ? (
                 <div
                   role="tabpanel"
                   aria-label="Availability calendar"
@@ -1676,7 +1271,7 @@ export default function HostDashboardPage() {
                         <h2 className="font-display text-xl font-bold text-ink">
                           Availability calendar
                         </h2>
-                        <p className="mt-1 text-xs text-sand">
+                        <p className="mt-1 text-xs text-umber">
                           Confirmed bookings and manual blocks cannot be
                           selected. Pending requests stay selectable.
                         </p>
@@ -1689,6 +1284,23 @@ export default function HostDashboardPage() {
                       </Link>
                     </div>
 
+                    {currentCalendar?.error ? (
+                      <div className="mt-4 px-1 text-sm text-earth">
+                        <p role="alert">{currentCalendar.error}</p>
+                        <button
+                          type="button"
+                          className="mt-1 font-semibold underline"
+                          onClick={() => setCalendarRevision((revision) => revision + 1)}
+                        >
+                          Retry calendar
+                        </button>
+                      </div>
+                    ) : !calendarReady && (
+                      <p role="status" className="mt-4 px-1 text-sm text-umber">
+                        Loading calendar availability…
+                      </p>
+                    )}
+
                     <AvailabilityCalendar
                       className="mx-auto mt-4"
                       value={selectedRange}
@@ -1699,11 +1311,12 @@ export default function HostDashboardPage() {
                       title="Host availability"
                       startLabel="Block from"
                       endLabel="Block until"
+                      isDateDisabled={() => !calendarReady}
                       getDateStatus={getDateStatus}
                       getDateClassName={getDateClassName}
                     />
 
-                    <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-1 text-[11px] text-sand">
+                    <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-1 text-[11px] text-umber">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="size-2 rounded-full bg-earth" />
                         Confirmed booking
@@ -1736,6 +1349,7 @@ export default function HostDashboardPage() {
                       onSubmit={handleCreateBlock}
                       onClear={clearSelectedRange}
                       submitting={blockSubmitting}
+                      canSubmit={calendarReady}
                       error={blockError}
                       conflicts={blockConflicts}
                     />
@@ -1777,15 +1391,19 @@ export default function HostDashboardPage() {
                     ))}
                   </div>
 
-                  <p className="mt-2 text-xs text-sand">
+                  <p className="mt-2 text-xs text-umber">
                     Guest contact details are visible only to you as the
                     property owner. Payment status is shown separately from the
                     booking status.
                   </p>
 
-                  {bookings.length >= BOOKING_LIMIT && (
-                    <p className="mt-2 text-xs text-sand">
-                      Showing the {BOOKING_LIMIT} most recent bookings.
+                  {property.more && (
+                    <p className="mt-2 text-xs text-umber">
+                      Counts cover the {bookings.length} most recent bookings.{" "}
+                      <button type="button" className="text-ink underline"
+                        disabled={property.paging} onClick={loadOlderBookings}>
+                        {property.paging ? "Loading…" : "Load older bookings"}
+                      </button>
                     </p>
                   )}
 
@@ -1794,7 +1412,7 @@ export default function HostDashboardPage() {
                       <p className="font-display text-lg font-semibold text-ink">
                         {EMPTY_COPY[filter]?.title || EMPTY_COPY.all.title}
                       </p>
-                      <p className="mx-auto mt-2 max-w-md text-sm text-sand">
+                      <p className="mx-auto mt-2 max-w-md text-sm text-umber">
                         {EMPTY_COPY[filter]?.body || EMPTY_COPY.all.body}
                       </p>
                     </div>
@@ -1823,7 +1441,7 @@ export default function HostDashboardPage() {
                     </div>
                   )}
 
-                  <p className="mt-6 rounded-2xl border border-dashed border-clay bg-white/40 px-4 py-3 text-xs text-sand">
+                  <p className="mt-6 rounded-2xl border border-dashed border-clay bg-white/40 px-4 py-3 text-xs text-umber">
                     Accepting a request confirms those nights and automatically
                     rejects overlapping pending requests. Rejecting or
                     cancelling leaves the dates available again. Payment status
@@ -1922,8 +1540,6 @@ export default function HostDashboardPage() {
               variant="destructive"
               disabled={Boolean(bookingAction)}
               onClick={(event) => {
-                // Keep the dialog open until the request finishes so the
-                // spinner and the failure message stay visible.
                 event.preventDefault();
                 handleBookingLifecycle(bookingToCancel, "cancel");
               }}

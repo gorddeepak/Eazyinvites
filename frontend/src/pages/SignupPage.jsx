@@ -1,19 +1,15 @@
 import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 
+import { returnPath } from "../returnPath";
 import { useAuth } from "../auth";
-import AuthShell from "../components/AuthShell";
-
-const labelClass =
-  "block text-[10px] font-bold uppercase tracking-[0.16em] text-sand";
-const inputClass =
-  "mt-1 w-full rounded-xl border border-clay bg-linen px-4 py-3 text-sm text-ink outline-none transition focus:border-earth";
-const buttonClass =
-  "w-full rounded-full bg-earth px-6 py-3 text-sm font-semibold text-linen transition hover:bg-ink disabled:cursor-not-allowed disabled:opacity-60";
+import AuthShell, { labelClass, inputClass, buttonClass } from "../components/AuthShell";
 
 export default function SignupPage() {
   const { user, status, signup } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const nextPath = returnPath(searchParams);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -22,14 +18,14 @@ export default function SignupPage() {
 
   if (status === "loading") {
     return (
-      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-sand">
+      <p className="mx-auto max-w-md px-4 py-24 text-center text-sm text-umber">
         Checking your session…
       </p>
     );
   }
 
   if (user) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={nextPath} replace />;
   }
 
   async function handleSubmit(event) {
@@ -47,7 +43,7 @@ export default function SignupPage() {
     setSubmitting(true);
     try {
       await signup({ username, email, password });
-      navigate("/", { replace: true });
+      navigate(nextPath, { replace: true });
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -60,7 +56,7 @@ export default function SignupPage() {
       title="Create an account"
       subtitle="Join EazyInvites and start exploring"
       footerText="Already have an account?"
-      footerLink="/login"
+      footerLink={"/login?next=" + encodeURIComponent(nextPath)}
       footerLabel="Log in"
     >
       <form className="mt-7 space-y-4" onSubmit={handleSubmit}>
@@ -120,7 +116,7 @@ export default function SignupPage() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <p className="mt-1 text-xs text-sand">Use at least 8 characters.</p>
+          <p className="mt-1 text-xs text-umber">Use at least 8 characters.</p>
         </div>
 
         <button

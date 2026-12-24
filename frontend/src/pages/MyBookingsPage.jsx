@@ -1,3 +1,4 @@
+import { bookingToday, toDateOnly } from "../bookingDates";
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { Loader2, X } from "lucide-react";
@@ -41,8 +42,6 @@ const PAYMENT_CLASSES = {
   paid: "border-emerald-200 bg-emerald-50 text-emerald-800",
 };
 
-// Guest cancellation failures use their own copy so raw API details are never
-// shown. A 409 means the booking changed while this page was open.
 function describeCancelError(error) {
   if (error?.status === 401) {
     return "Your session has expired. Sign in again to manage your bookings.";
@@ -98,7 +97,7 @@ function BookingCard({ booking, onCancel, cancelling, actionsDisabled }) {
     PAYMENT_CLASSES[booking.payment_status] ||
     "border-clay bg-linen text-earth";
   const pending = booking.status === "pending";
-  const canCancel = pending || booking.status === "confirmed";
+  const canCancel = pending || (booking.status === "confirmed" && booking.check_out > toDateOnly(bookingToday()));
 
   return (
     <article className="overflow-hidden rounded-3xl border border-clay bg-white/70 shadow-sm">
@@ -302,8 +301,6 @@ export default function MyBookingsPage() {
     try {
       const updated = await cancelGuestBooking(booking.id);
 
-      // Only reflect the cancellation after the backend confirms it. Payment
-      // status is copied from the response and stays independent.
       setBookings((current) =>
         current.map((entry) =>
           entry.id === booking.id
@@ -505,8 +502,6 @@ export default function MyBookingsPage() {
               variant="destructive"
               disabled={Boolean(cancellingId)}
               onClick={(event) => {
-                // Keep the dialog open until the request finishes so the
-                // spinner and any failure message stay visible.
                 event.preventDefault();
                 handleCancelBooking(bookingToCancel);
               }}

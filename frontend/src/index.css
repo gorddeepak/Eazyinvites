@@ -11,7 +11,8 @@
   --color-linen: #faf8f5;
   --color-clay: #f0ebe3;
   --color-sand: #c9b99a;
-  --color-earth: #8b7355;
+  --color-earth: #806648;
+  --color-umber: #71583e;
   --color-ink: #3a2f28;
 
   --font-display: "Space Grotesk", sans-serif;
@@ -23,6 +24,11 @@
   html {
     scroll-behavior: smooth;
     @apply font-sans;
+  }
+
+  :focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
   }
 
   body {
@@ -66,8 +72,6 @@
     linear-gradient(180deg, #fbf9f6 0%, #faf8f5 55%, #f3ede4 100%);
 }
 
-/* Radix wraps scroll content in a display:table element, so give it a height
-   to let the empty state centre itself inside the conversation viewport. */
 .chat-canvas [data-slot="scroll-area-viewport"] > div {
   height: 100%;
 }

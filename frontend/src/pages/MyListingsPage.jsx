@@ -75,7 +75,7 @@ export default function MyListingsPage() {
 
   async function handleDelete(listing) {
     const title = listing.title || "this listing";
-    if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) {
+    if (!window.confirm(`Remove "${title}"? Stays with booking history will be archived. Other stays will be permanently deleted.`)) {
       return;
     }
 

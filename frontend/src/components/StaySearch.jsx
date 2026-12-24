@@ -1,10 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useCombobox } from "downshift";
-import Fuse from "fuse.js";
 import { ArrowUpRight, CalendarDays, MapPin, Minus, Plus, Search, UsersRound } from "lucide-react";
 import { Popover } from "radix-ui";
 
-import { parseDateOnly, toDateOnly } from "../bookingDates";
+import { bookingToday, parseDateOnly, toDateOnly } from "../bookingDates";
 import ListingImage from "./ListingImage";
 import { DateRangePicker, DEFAULT_DATE_RANGE_PRESETS } from "./ui/date-range-picker";
 
@@ -14,7 +13,7 @@ const glassPanel = `rounded-2xl ${glass}`;
 const fieldDivider = "before:absolute before:top-1/2 before:left-0 before:h-7 before:w-px before:-translate-y-1/2 before:bg-white/25 before:content-['']";
 const counterButton = "grid size-9 place-items-center rounded-full border border-white/30 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-sand disabled:opacity-35";
 
-export default function StaySearch({ listings, search, onChange, onSearch, busy, inHeader = false, handoffRef }) {
+export default function StaySearch({ catalog, search, onChange, onSearch, busy, inHeader = false, handoffRef }) {
   const formRef = useRef(null);
   const [suggestionHeight, setSuggestionHeight] = useState(240);
   const popupSurface = inHeader
@@ -24,28 +23,6 @@ export default function StaySearch({ listings, search, onChange, onSearch, busy,
   const navbarGlass = "border border-neutral-300/75 bg-linear-to-b from-white/75 to-neutral-200/35 text-ink shadow-[inset_0_1px_0_#ffffffb0,0_2px_8px_#26262620] backdrop-blur-md";
   const navbarField = "relative flex h-full min-w-9 items-center justify-center gap-1 rounded-full px-2 text-earth hover:bg-white/55 focus-visible:outline-2 focus-visible:outline-earth md:px-3";
   const popupPosition = inHeader ? "fixed inset-x-3 top-[4.25rem] z-30 mx-auto sm:absolute sm:inset-x-auto sm:top-full sm:left-1/2 sm:mt-2 sm:w-[min(34rem,calc(100vw-24px))] sm:-translate-x-1/2" : "absolute inset-x-0 top-full z-30 mt-2";
-  const catalog = useMemo(() => {
-    const places = new Map();
-    const postcardKeys = new Set();
-    const stays = [];
-    for (const { id, location, title, image_url: image } of listings) {
-      const parts = location?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
-      for (const [index, place] of parts.entries()) {
-        const key = place.toLowerCase();
-        if (index === 0) postcardKeys.add(key);
-        if (!places.has(key) || (!places.get(key).image && image)) {
-          places.set(key, { id: key, label: place, type: "place", image });
-        }
-      }
-      if (title) stays.push({ id, label: title, type: "stay", image, location });
-    }
-    return {
-      postcards: Array.from(postcardKeys, (key) => places.get(key)),
-      places: new Fuse(Array.from(places.values()), { keys: ["label"], threshold: 0.33 }),
-      stays: new Fuse(stays, { keys: ["label"], threshold: 0.33, ignoreLocation: true }),
-    };
-  }, [listings]);
-
   const query = search.q.trim();
   const items = query ? [
     ...catalog.places.search(query, { limit: 3 }).map(({ item }) => item),
@@ -150,7 +127,7 @@ export default function StaySearch({ listings, search, onChange, onSearch, busy,
                 event.currentTarget.focus({ preventScroll: true });
               }}
               className={`${popupLayer} max-h-[var(--radix-popover-content-available-height)] w-[min(calc(100vw-24px),22rem)] overflow-y-auto p-1.5 md:w-[44rem] md:p-3 ${popupSurface}`}>
-              <DateRangePicker singleMonth minDate={new Date()} value={start && end ? { start, end } : null}
+              <DateRangePicker singleMonth minDate={bookingToday()} value={start && end ? { start, end } : null}
                 presets={DEFAULT_DATE_RANGE_PRESETS.slice(0, 1)}
                 className="border-0 bg-transparent p-1 shadow-none [--card:#ffffff0c] [--foreground:#faf8f5] [--muted-foreground:#dfd1c3] [--primary:#e4d6c5] [--primary-foreground:#31231d] [--secondary:#ffffff26] sm:p-1"
                 classNames={{

@@ -13,6 +13,7 @@ export default function ListingCard({ listing, search = "", stayNights = 0, requ
     <Link to={{ pathname: `/listings/${listing.id}`, search }} className="group block">
       <div className="relative aspect-square overflow-hidden rounded-2xl bg-clay">
         <ListingImage
+          loading="lazy"
           src={listing.image_url}
           alt={listing.title || "EazyInvites listing"}
           className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
@@ -24,7 +25,7 @@ export default function ListingCard({ listing, search = "", stayNights = 0, requ
       </div>
 
       <div className="pt-2.5">
-        <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+        <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
           {location || "Location unavailable"}
         </p>
         <h3 className="mt-1 font-display text-base font-bold leading-snug text-earth">
@@ -36,7 +37,7 @@ export default function ListingCard({ listing, search = "", stayNights = 0, requ
         <p className="mt-0.5 text-sm font-medium text-earth">
           {formatPrice(listing.price)}
           {stayNights > 0 && Number.isFinite(listing.price) && (
-            <span className="mt-1 block text-xs text-sand">
+            <span className="mt-1 block text-xs text-umber">
               {formatAmount(listing.price * stayNights)} for {stayNights}{" "}
               {stayNights === 1 ? "night" : "nights"}
             </span>

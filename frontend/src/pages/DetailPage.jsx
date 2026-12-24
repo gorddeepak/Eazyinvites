@@ -1,11 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown, Minus, Plus } from "lucide-react";
 import {
-  addMonths,
   compareDays,
   nightsBetween,
-  startOfDay,
   startOfMonth,
 } from "devignerui/date-range";
 
@@ -13,10 +11,11 @@ import {
   createBooking,
   deleteListing,
   getListing,
-  getListingAvailability,
 } from "../api";
+import { useAvailability } from "../useAvailability";
 import { useAuth } from "../auth";
 import {
+  bookingToday,
   getUnavailableStatus,
   isDateInWindow,
   isRangeInWindow,
@@ -26,6 +25,7 @@ import {
 } from "../bookingDates";
 import AmenitiesSection from "../components/AmenitiesSection";
 import ListingGallery from "../components/ListingGallery";
+import ListingMap from "../components/ListingMap";
 import ReviewsSection from "../components/ReviewsSection";
 import {
   AvailabilityCalendar,
@@ -33,43 +33,16 @@ import {
 } from "../components/ui/date-range-picker";
 import { formatAmount, formatDate, formatDateOnly, formatPrice } from "../format";
 
-// MapLibre is large, so it is only downloaded when a detail page needs it.
-const ListingMap = lazy(() => import("../components/ListingMap"));
-
-// Load three months at a time. The desktop picker shows two months, so the
-// extra month lets the guest page forward once without another request.
-const AVAILABILITY_WINDOW_MONTHS = 3;
-const REQUIRED_VISIBLE_MONTHS = 2;
-
 const labelClass =
-  "block text-[10px] font-bold uppercase tracking-[0.16em] text-sand";
+  "block text-[10px] font-bold uppercase tracking-[0.16em] text-umber";
 const inputClass =
   "mt-1 w-full rounded-xl border border-clay bg-linen px-4 py-3 text-sm text-ink outline-none transition focus:border-earth";
-
-function availabilityWindowFor(month) {
-  const start = startOfMonth(month);
-  return {
-    start: toDateOnly(start),
-    end: toDateOnly(addMonths(start, AVAILABILITY_WINDOW_MONTHS)),
-  };
-}
-
-function windowCoversMonth(window, month) {
-  if (!window) {
-    return false;
-  }
-
-  const start = startOfMonth(month);
-  const requiredStart = toDateOnly(start);
-  const requiredEnd = toDateOnly(addMonths(start, REQUIRED_VISIBLE_MONTHS));
-  return window.start <= requiredStart && window.end >= requiredEnd;
-}
 
 function rangeFromSearch(search) {
   const params = new URLSearchParams(search);
   const start = parseDateOnly(params.get("check_in"));
   const end = parseDateOnly(params.get("check_out"));
-  if (!start || !end || compareDays(start, end) >= 0) {
+  if (!start || !end || compareDays(start, bookingToday()) < 0 || compareDays(start, end) >= 0) {
     return null;
   }
   return { start, end };
@@ -84,7 +57,7 @@ function guestsFromSearch(search) {
 function isValidPhone(value) {
   const trimmed = value.trim();
   const digits = (trimmed.match(/\d/g) || []).length;
-  return digits >= 7 && /^[+]?[\d\s().-]{7,30}$/.test(trimmed);
+  return digits >= 7 && trimmed.length <= 30 && /^\+?[\d ().-]+$/.test(trimmed);
 }
 
 function DetailSkeleton() {
@@ -109,11 +82,28 @@ function DetailSkeleton() {
 }
 
 export default function DetailPage() {
+  const location = useLocation();
+  return <StayDetail key={location.pathname + location.search} />;
+}
+
+function StayDetail() {
   const { listingId } = useParams();
   const { user, status: authStatus } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [listing, setListing] = useState(null);
+  useEffect(() => {
+    if (!listing) return;
+    const previous = document.title;
+    const canonical = document.querySelector('link[rel="canonical"]');
+    const original = canonical.href;
+    document.title = (listing.title || "Stay") + " | EazyInvites";
+    canonical.href = new URL("/listings/" + listing.id, original).href;
+    return () => {
+      document.title = previous;
+      canonical.href = original;
+    };
+  }, [listing]);
   const [status, setStatus] = useState("loading");
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -134,26 +124,16 @@ export default function DetailPage() {
   const [fieldErrors, setFieldErrors] = useState({});
   const [bookingError, setBookingError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submissionRef = useRef(null);
   const [createdBooking, setCreatedBooking] = useState(null);
   const [authExpired, setAuthExpired] = useState(false);
 
-  const today = useMemo(() => startOfDay(new Date()), []);
+  const today = bookingToday();
   const [calendarMonth, setCalendarMonth] = useState(() =>
-    startOfMonth(new Date()),
+    startOfMonth(bookingRange?.start ?? bookingToday()),
   );
-  const [requestedWindow, setRequestedWindow] = useState(() =>
-    availabilityWindowFor(startOfMonth(new Date())),
-  );
-  const [availability, setAvailability] = useState({
-    status: "loading",
-    window: null,
-    ranges: [],
-    error: "",
-  });
-  const [availabilityRetry, setAvailabilityRetry] = useState(0);
-  const availabilityCache = useRef(new Map());
-  const inFlightRequests = useRef(new Map());
-  const previousListingId = useRef(listingId);
+  const { availability, availabilityReady, refreshAvailability } =
+    useAvailability(listing?.id, calendarMonth, bookingRange);
 
   useEffect(() => {
     let active = true;
@@ -177,37 +157,6 @@ export default function DetailPage() {
     };
   }, [listingId, reloadKey]);
 
-  // A detail page can stay mounted when the route parameter changes. Reset the
-  // booking and availability state so the previous stay's dates never leak.
-  useEffect(() => {
-    if (previousListingId.current === listingId) {
-      return;
-    }
-    previousListingId.current = listingId;
-
-    const month = startOfMonth(new Date());
-    setBookingRange(rangeFromSearch(location.search));
-    setGuests(guestsFromSearch(location.search));
-    setGuestPhone("");
-    setGuestMessage("");
-    setFieldErrors({});
-    setBookingError("");
-    setCreatedBooking(null);
-    setAuthExpired(false);
-    setDescriptionExpanded(false);
-    setDescriptionOverflows(false);
-    setCalendarMonth(month);
-    setRequestedWindow(availabilityWindowFor(month));
-    setAvailability({
-      status: "loading",
-      window: null,
-      ranges: [],
-      error: "",
-    });
-  }, [listingId, location.search]);
-
-  // Only offer the description toggle when the clamped preview actually hides
-  // text. Measuring avoids showing "Read more" for short descriptions.
   useEffect(() => {
     if (!listing || descriptionExpanded) {
       return undefined;
@@ -225,109 +174,6 @@ export default function DetailPage() {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [listing, descriptionExpanded]);
-
-  // Keep the selected guest count within the listing's configured capacity.
-  // Legacy listings have no maximum, so their current behaviour is unchanged.
-  useEffect(() => {
-    const configuredMax =
-      listing &&
-      typeof listing.max_guests === "number" &&
-      listing.max_guests >= 1
-        ? listing.max_guests
-        : null;
-    if (configuredMax === null) {
-      return;
-    }
-    setGuests((current) => Math.min(current, configuredMax));
-  }, [listing]);
-
-  // Fetch a wider window whenever the visible months move beyond the loaded
-  // one. A covered month change reuses the existing request.
-  useEffect(() => {
-    if (!listing) {
-      return;
-    }
-
-    setRequestedWindow((current) =>
-      windowCoversMonth(current, calendarMonth)
-        ? current
-        : availabilityWindowFor(calendarMonth),
-    );
-  }, [listing, calendarMonth]);
-
-  useEffect(() => {
-    if (!listing || !requestedWindow) {
-      return undefined;
-    }
-
-    const key = `${listing.id}|${requestedWindow.start}|${requestedWindow.end}`;
-    const cached = availabilityCache.current.get(key);
-    if (cached) {
-      setAvailability({
-        status: "ready",
-        window: requestedWindow,
-        ranges: cached,
-        error: "",
-      });
-      return undefined;
-    }
-
-    let active = true;
-    setAvailability((current) => ({
-      ...current,
-      status: "loading",
-      error: "",
-    }));
-
-    // StrictMode runs effects twice in development. Share the in-flight
-    // promise so the same window is never requested twice.
-    let promise = inFlightRequests.current.get(key);
-    if (!promise) {
-      promise = getListingAvailability(
-        listing.id,
-        requestedWindow.start,
-        requestedWindow.end,
-      );
-      inFlightRequests.current.set(key, promise);
-      promise
-        .then((data) => {
-          availabilityCache.current.set(key, data.unavailable_ranges);
-        })
-        .catch(() => {})
-        .finally(() => {
-          inFlightRequests.current.delete(key);
-        });
-    }
-
-    promise
-      .then((data) => {
-        if (!active) return;
-        setAvailability({
-          status: "ready",
-          window: requestedWindow,
-          ranges: data.unavailable_ranges,
-          error: "",
-        });
-      })
-      .catch((requestError) => {
-        if (!active) return;
-        setAvailability({
-          status: "error",
-          window: null,
-          ranges: [],
-          error:
-            requestError.message || "We couldn't load availability for this stay.",
-        });
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [listing, requestedWindow, availabilityRetry]);
-
-  const availabilityReady =
-    availability.status === "ready" &&
-    windowCoversMonth(availability.window, calendarMonth);
 
   const isDateDisabled = useCallback(
     (date) => {
@@ -351,26 +197,6 @@ export default function DetailPage() {
     },
     [availabilityReady, availability.ranges],
   );
-
-  function refreshAvailability() {
-    if (listing) {
-      availabilityCache.current.delete(
-        `${listing.id}|${requestedWindow.start}|${requestedWindow.end}`,
-      );
-      if (availability.window) {
-        availabilityCache.current.delete(
-          `${listing.id}|${availability.window.start}|${availability.window.end}`,
-        );
-      }
-    }
-
-    setAvailability((current) => ({
-      ...current,
-      status: "loading",
-      error: "",
-    }));
-    setAvailabilityRetry((value) => value + 1);
-  }
 
   if (status === "loading") {
     return <DetailSkeleton />;
@@ -484,6 +310,8 @@ export default function DetailPage() {
     !submitting &&
     hasPrice &&
     maxGuests !== null &&
+    guests <= maxGuests &&
+    nights <= 366 &&
     selectedRangeAvailable;
 
   const nextPathParams = new URLSearchParams();
@@ -531,7 +359,7 @@ export default function DetailPage() {
   }
 
   async function handleDelete() {
-    if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) {
+    if (!window.confirm(`Remove "${title}"? Stays with booking history will be archived. Other stays will be permanently deleted.`)) {
       return;
     }
 
@@ -556,7 +384,7 @@ export default function DetailPage() {
     if (!hasRange) {
       errors.range =
         "Choose a check-in and check-out date with at least one night.";
-    } else if (compareDays(bookingRange.start, startOfDay(new Date())) < 0) {
+    } else if (compareDays(bookingRange.start, bookingToday()) < 0) {
       errors.range = "Choose dates from today onwards.";
     }
     if (!availabilityReady) {
@@ -573,6 +401,10 @@ export default function DetailPage() {
       errors.capacity =
         "Guest capacity has not been provided for this stay, so booking requests are unavailable.";
     }
+    if (maxGuests !== null && guests > maxGuests) {
+      errors.capacity = "Reduce the guest count to fit this stay.";
+    }
+    if (nights > 366) errors.range = "Request up to 366 nights at a time.";
     if (!isValidPhone(guestPhone)) {
       errors.phone = "Enter a valid phone number with at least 7 digits.";
     }
@@ -588,13 +420,26 @@ export default function DetailPage() {
 
     setSubmitting(true);
     try {
-      const booking = await createBooking(listing.id, {
+      const request = {
         check_in: toDateOnly(bookingRange.start),
         check_out: toDateOnly(bookingRange.end),
         guests,
         guest_phone: guestPhone.trim(),
         guest_message: guestMessage.trim() || undefined,
+      };
+      const signature = JSON.stringify([listing.id, user.id, request]);
+      if (submissionRef.current?.signature !== signature) {
+        submissionRef.current = { signature, id: crypto.randomUUID() };
+      }
+      const booking = await createBooking(listing.id, {
+        ...request,
+        request_id: submissionRef.current.id,
       });
+      submissionRef.current = null;
+      if (booking.status !== "pending") {
+        setBookingError("This request has already been processed. Check My Bookings.");
+        return;
+      }
       setCreatedBooking(booking);
     } catch (requestError) {
       if (requestError.status === 401) {
@@ -667,7 +512,7 @@ export default function DetailPage() {
           >
             {deleting ? "Deleting…" : "Delete listing"}
           </button>
-          <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+          <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
             You host this stay
           </span>
         </div>
@@ -746,7 +591,7 @@ export default function DetailPage() {
 
           <dl className="mt-8 grid grid-cols-2 gap-4 rounded-2xl bg-clay/60 p-5 sm:grid-cols-3">
             <div>
-              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Category
               </dt>
               <dd className="mt-1 text-sm font-semibold text-earth">
@@ -754,7 +599,7 @@ export default function DetailPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Country
               </dt>
               <dd className="mt-1 text-sm font-semibold text-earth">
@@ -762,7 +607,7 @@ export default function DetailPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <dt className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Location
               </dt>
               <dd className="mt-1 text-sm font-semibold text-earth">
@@ -833,7 +678,7 @@ export default function DetailPage() {
 
           <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl border border-clay bg-linen p-3">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Check-in
               </p>
               <p className="mt-0.5 text-sm font-semibold text-earth">
@@ -843,7 +688,7 @@ export default function DetailPage() {
               </p>
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Check-out
               </p>
               <p className="mt-0.5 text-sm font-semibold text-earth">
@@ -856,7 +701,7 @@ export default function DetailPage() {
 
           <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-clay bg-linen px-3 py-2.5">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
                 Guests
               </p>
               <p className="mt-0.5 text-sm font-semibold text-earth">
@@ -921,6 +766,13 @@ export default function DetailPage() {
             </p>
           )}
 
+          {maxGuests !== null && guests > maxGuests && (
+            <p role="alert">This stay allows {maxGuests} guests. Reduce your party size to continue.</p>
+          )}
+          {nights > 366 && <p role="alert">Request up to 366 nights at a time.</p>}
+          {hasRange && availabilityReady && !selectedRangeAvailable && (
+            <p role="alert">Some selected nights are unavailable. Choose different dates.</p>
+          )}
           {isOwner ? (
             <p className="mt-5 rounded-2xl border border-clay bg-clay/50 p-4 text-sm text-earth">
               You host this stay, so you cannot request a booking on it.
@@ -1160,19 +1012,13 @@ export default function DetailPage() {
         </aside>
       </div>
 
-      <Suspense
-        fallback={
-          <div className="mt-10 h-[28rem] animate-pulse rounded-3xl bg-clay" />
-        }
-      >
-        <ListingMap
-          geometry={listing.geometry}
-          location={locationText}
-          locationPrecision={listing.location_precision}
-        />
-      </Suspense>
+      <ListingMap
+        geometry={listing.geometry}
+        location={locationText}
+        locationPrecision={listing.location_precision}
+      />
 
-      <ReviewsSection listingId={listing.id} />
+      <ReviewsSection listingId={listing.id} isOwner={isOwner} />
     </div>
   );
 }

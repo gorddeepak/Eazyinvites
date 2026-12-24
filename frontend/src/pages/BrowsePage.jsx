@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { nightsBetween } from "devignerui/date-range";
 import { ArrowDownUp, SlidersHorizontal, X } from "lucide-react";
 
@@ -10,6 +10,7 @@ import { getListings, searchListings } from "../api";
 import { LISTING_CATEGORIES } from "../categories";
 import ListingCard from "../components/ListingCard";
 import ListingImage from "../components/ListingImage";
+import { useSearchCatalog } from "../useSearchCatalog";
 import StaySearch from "../components/StaySearch";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
@@ -17,11 +18,9 @@ import { Input } from "../components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "../components/ui/sheet";
 import { formatAmount, formatPrice } from "../format";
 
+const PAGE_SIZE = 24;
 const CATEGORIES = ["All", ...LISTING_CATEGORIES];
 
-// The API returns the newest stays first. Pull the three leading entries out
-// of the opening row and slot them near the middle of the run instead, so the
-// first impression (and the featured collage) uses a more varied set of homes.
 function moveLeadingStaysToMiddle(items) {
   if (items.length < 8) {
     return items;
@@ -43,7 +42,7 @@ function FeaturedStays({ listings }) {
     <section className="mx-auto max-w-7xl px-4 pt-12 sm:px-6">
       <div className="mb-5 flex items-end justify-between">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-sand">
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-umber">
             Featured stays
           </p>
           <h2 className="mt-1 font-display text-2xl font-bold text-ink">
@@ -136,24 +135,26 @@ export default function BrowsePage({ searchSlot }) {
   const categoryParam = searchParams.get("category");
 
   const [listings, setListings] = useState([]);
+  const rawPage = Number(searchParams.get("page"));
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= 1000000 ? rawPage : 1;
   const [status, setStatus] = useState("loading");
   const [error, setError] = useState("");
-  const [category, setCategory] = useState(
-    categoryParam && LISTING_CATEGORIES.includes(categoryParam)
-      ? categoryParam
-      : "All"
-  );
+  const navigate = useNavigate();
+  const category = LISTING_CATEGORIES.includes(categoryParam) ? categoryParam : "All";
+  const priceSort = ["ascending", "descending"].includes(searchParams.get("sort"))
+    ? searchParams.get("sort") : "";
+  const criteria = new URLSearchParams();
+  for (const key of Object.keys(EMPTY_SEARCH)) {
+    const value = searchParams.get(key);
+    if (value) criteria.set(key, value);
+  }
+  const searchKey = criteria.toString();
+  const useResults = Boolean(searchKey || priceSort || category !== "All" || page > 1);
+  const committed = useMemo(() => ({
+    ...EMPTY_SEARCH, ...Object.fromEntries(new URLSearchParams(searchKey)),
+  }), [searchKey]);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // Footer links can deep-link into a category, e.g. /?category=Houseboat.
-  useEffect(() => {
-    if (categoryParam && LISTING_CATEGORIES.includes(categoryParam)) {
-      setCategory(categoryParam);
-    }
-  }, [categoryParam]);
-
-  // Deep links such as /?category=Houseboat#all-stays should land on the grid
-  // once the listings, and the featured row above it, have rendered.
   useEffect(() => {
     if (status !== "ready" || hash !== "#all-stays") {
       return;
@@ -162,15 +163,13 @@ export default function BrowsePage({ searchSlot }) {
     document
       .getElementById("all-stays")
       ?.scrollIntoView({ behavior: "instant", block: "start" });
-  }, [status, hash, categoryParam]);
+  }, [status, hash, categoryParam, searchKey]);
 
-  const [search, setSearch] = useState(EMPTY_SEARCH);
+  const [search, setSearch] = useState(committed);
   const [searchStatus, setSearchStatus] = useState("idle");
   const [searchError, setSearchError] = useState("");
   const [searchResults, setSearchResults] = useState(null);
   const [appliedSearch, setAppliedSearch] = useState(null);
-  const [priceSort, setPriceSort] = useState("");
-  const [resultsScrollRequest, setResultsScrollRequest] = useState(0);
   const [showHeaderSearch, setShowHeaderSearch] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filterDraft, setFilterDraft] = useState(FILTER_DEFAULTS);
@@ -184,16 +183,11 @@ export default function BrowsePage({ searchSlot }) {
   }, []);
 
   useEffect(() => {
-    if (!resultsScrollRequest) return;
-    document.getElementById("all-stays")?.scrollIntoView({ block: "start", behavior: "instant" });
-  }, [resultsScrollRequest]);
-
-  useEffect(() => {
     let active = true;
     setStatus("loading");
     setError("");
 
-    getListings()
+    getListings(PAGE_SIZE + 1)
       .then((data) => {
         if (!active) return;
         setListings(data);
@@ -223,40 +217,62 @@ export default function BrowsePage({ searchSlot }) {
     setSearch((current) => ({ ...current, ...fields }));
   }
 
-  async function runSearch(next, scrollToResults = false) {
-    if (searchStatus === "loading") return;
-    const { adults, children, ...fields } = next;
-    const guests = Number(adults) + Number(children);
-    if (!guests && !Object.values(fields).some((value) => value.trim())) {
-      clearSearch();
-      if (scrollToResults) setResultsScrollRequest((request) => request + 1);
-      return;
-    }
-
-    setSearchStatus("loading");
+  useEffect(() => {
+    setSearch(committed);
     setSearchError("");
     setSearchResults(null);
     setAppliedSearch(null);
-    try {
-      const filters = { ...fields, q: next.destination ? "" : next.q.trim(), guests: guests || undefined };
-      setSearchResults(await searchListings(filters));
-      setAppliedSearch(filters);
-      if (scrollToResults) setCategory("All");
-      setSearchStatus("ready");
-    } catch (error) {
-      setSearchError(error.message);
-      setSearchStatus("error");
-    } finally {
-      if (scrollToResults) setResultsScrollRequest((request) => request + 1);
+    if (!useResults) {
+      setSearchStatus("idle");
+      return;
     }
+    let active = true;
+    const { adults, children, ...fields } = committed;
+    const filters = {
+      ...fields, q: fields.destination ? "" : fields.q.trim(),
+      guests: Number(adults) + Number(children) || undefined,
+    };
+    setSearchStatus("loading");
+    searchListings({
+      ...filters, category: category === "All" ? undefined : category,
+      sort: priceSort, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE + 1,
+    })
+      .then((data) => {
+        if (!active) return;
+        setSearchResults(data);
+        setAppliedSearch(filters);
+        setSearchStatus("ready");
+      })
+      .catch((error) => {
+        if (!active) return;
+        setSearchStatus("error");
+        setSearchError(error.message);
+      });
+    return () => { active = false; };
+  }, [committed, useResults, category, priceSort, page, reloadKey]);
+
+  function updateUrl(next, categoryName, sort, scroll = false, targetPage = 1) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(next)) {
+      if (value.trim()) params.set(key, value.trim());
+    }
+    if (categoryName !== "All") params.set("category", categoryName);
+    if (targetPage > 1) params.set("page", targetPage);
+    if (sort) params.set("sort", sort);
+    navigate({ search: params.toString(), hash: "#all-stays" }, { preventScrollReset: true });
+    if (scroll) document.getElementById("all-stays")?.scrollIntoView({ block: "start" });
+  }
+
+  function setCategory(value) { updateUrl(committed, value, priceSort); }
+  function setPriceSort(value) { updateUrl(committed, category, value); }
+  function runSearch(next, scroll = false) {
+    if (searchStatus === "error") setReloadKey((key) => key + 1);
+    updateUrl(next, scroll ? "All" : category, priceSort, scroll);
   }
 
   function clearSearch() {
     setSearch(EMPTY_SEARCH);
-    setSearchResults(null);
-    setAppliedSearch(null);
-    setSearchError("");
-    setSearchStatus("idle");
+    updateUrl(EMPTY_SEARCH, "All", "");
   }
 
   function applyFilters(filters) {
@@ -272,26 +288,18 @@ export default function BrowsePage({ searchSlot }) {
   ];
 
   const orderedListings = useMemo(
-    () => moveLeadingStaysToMiddle(listings),
-    [listings]
+    () => moveLeadingStaysToMiddle(listings.slice(0, PAGE_SIZE)), [listings],
   );
-  const sourceListings = searchResults ?? orderedListings;
-  let visibleListings =
-    category === "All"
-      ? sourceListings
-      : sourceListings.filter((listing) => listing.category === category);
-  if (priceSort) {
-    visibleListings = visibleListings.toSorted((a, b) => {
-      if (a.price == null) return b.price == null ? 0 : 1;
-      if (b.price == null) return -1;
-      return priceSort === "ascending" ? a.price - b.price : b.price - a.price;
-    });
-  }
+  const sourceListings = useResults ? searchResults ?? [] : listings;
+  const resultsStatus = useResults ? searchStatus : status;
+  const visibleListings = useResults ? sourceListings.slice(0, PAGE_SIZE) : orderedListings;
+  const hasNext = sourceListings.length > PAGE_SIZE;
+  const catalog = useSearchCatalog(listings, search.q, PAGE_SIZE);
 
   return (
     <>
       {searchSlot && showHeaderSearch && createPortal(
-        <StaySearch inHeader listings={listings} search={search} onChange={updateSearch}
+        <StaySearch inHeader catalog={catalog} search={search} onChange={updateSearch}
           busy={searchStatus === "loading"} onSearch={(next) => runSearch(next, true)} />,
         searchSlot,
       )}
@@ -313,7 +321,7 @@ export default function BrowsePage({ searchSlot }) {
           </h1>
           <StaySearch
             handoffRef={searchHandoffRef}
-            listings={listings}
+            catalog={catalog}
             search={search}
             onChange={updateSearch}
             onSearch={(next) => runSearch(next, true)}
@@ -332,7 +340,7 @@ export default function BrowsePage({ searchSlot }) {
       >
         <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-sand">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-umber">
               {searchResults !== null ? "Search results" : "All stays"}
             </p>
             <h2 className="mt-1 font-display text-2xl font-bold text-ink sm:text-3xl">
@@ -341,9 +349,9 @@ export default function BrowsePage({ searchSlot }) {
                 : "Find your next escape"}
             </h2>
           </div>
-          {status === "ready" && sourceListings.length > 0 && (
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-sand">
-              {visibleListings.length} stay
+          {resultsStatus === "ready" && sourceListings.length > 0 && (
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-umber">
+              {(hasNext || page > 1) && "Showing "}{visibleListings.length} stay
               {visibleListings.length === 1 ? "" : "s"}
             </p>
           )}
@@ -432,17 +440,18 @@ export default function BrowsePage({ searchSlot }) {
           <Alert variant="destructive" className="mb-5 border-red-200">
             <AlertTitle>Search could not be completed</AlertTitle>
             <AlertDescription>{searchError}</AlertDescription>
+            <button onClick={clearSearch} className="underline">Clear search</button>
           </Alert>
         )}
 
-        {(status === "loading" || searchStatus === "loading") && <LoadingGrid />}
+        {resultsStatus === "loading" && <LoadingGrid />}
 
-        {status === "error" && (
+        {!useResults && status === "error" && (
           <div className="rounded-3xl border border-clay bg-white/60 px-6 py-14 text-center">
             <p className="font-display text-xl font-semibold text-ink">
               We couldn't load the stays
             </p>
-            <p className="mx-auto mt-2 max-w-md text-sm text-sand">
+            <p className="mx-auto mt-2 max-w-md text-sm text-umber">
               {error || "The listings API is unavailable."}
             </p>
             <button
@@ -455,7 +464,7 @@ export default function BrowsePage({ searchSlot }) {
           </div>
         )}
 
-        {status === "ready" && searchStatus !== "loading" &&
+        {resultsStatus === "ready" &&
           (visibleListings.length === 0 ? (
             <div className="rounded-3xl border border-clay bg-white/60 px-6 py-14 text-center">
               <p className="font-display text-xl font-semibold text-ink">
@@ -467,7 +476,7 @@ export default function BrowsePage({ searchSlot }) {
                     ? "No stays are available yet."
                     : `No stays in ${category} yet.`}
               </p>
-              <p className="mx-auto mt-2 max-w-md text-sm text-sand">
+              <p className="mx-auto mt-2 max-w-md text-sm text-umber">
                 {searchResults !== null
                   ? searchResults.length === 0
                     ? "Try different keywords or adjust your filters."
@@ -504,6 +513,13 @@ export default function BrowsePage({ searchSlot }) {
               ))}
             </div>
           ))}
+        {resultsStatus === "ready" && (page > 1 || hasNext) && (
+          <nav aria-label="Stay pages" className="mt-8 flex items-center justify-center gap-5">
+            <Button disabled={page === 1} onClick={() => updateUrl(committed, category, priceSort, true, page - 1)}>Previous</Button>
+            <span aria-live="polite">Page {page}</span>
+            <Button disabled={!hasNext} onClick={() => updateUrl(committed, category, priceSort, true, page + 1)}>Next</Button>
+          </nav>
+        )}
       </section>
     </>
   );

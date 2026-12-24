@@ -75,6 +75,9 @@ async function request(path, options = {}) {
       // Keep the status-based message when the response is not JSON.
     }
 
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("session-expired"));
+    }
     const error = new Error(errorMessage(body, response.status));
     error.status = response.status;
     error.detail = body?.detail;
@@ -97,8 +100,8 @@ function post(path, body) {
   return send(path, "POST", body);
 }
 
-export function getListings() {
-  return request("/listings");
+export function getListings(limit) {
+  return request("/listings" + queryString({ limit }));
 }
 
 export function searchListings(filters) {
@@ -109,13 +112,14 @@ export function getListing(listingId) {
   return request(`/listings/${encodeURIComponent(listingId)}`);
 }
 
-export function getListingAvailability(listingId, startDate, endDate) {
+export function getListingAvailability(listingId, startDate, endDate, signal) {
   const params = new URLSearchParams({
     start_date: startDate,
     end_date: endDate,
   });
   return request(
     `/listings/${encodeURIComponent(listingId)}/availability?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -123,8 +127,6 @@ export function createBooking(listingId, booking) {
   return post(`/listings/${encodeURIComponent(listingId)}/bookings`, booking);
 }
 
-// Lifecycle endpoints take no body; ownership and the new status come from the
-// session and the stored record.
 export function acceptHostBooking(listingId, bookingId) {
   return request(
     `/host/listings/${encodeURIComponent(listingId)}/bookings/${encodeURIComponent(bookingId)}/accept`,
@@ -166,15 +168,13 @@ function queryString(params) {
   return text ? `?${text}` : "";
 }
 
-// Host dashboard. The browser supplies the auth cookie and Origin header;
-// ownership is always enforced by the backend.
 export function getHostListings() {
   return request("/host/listings");
 }
 
 export function getHostBookings(
   listingId,
-  { startDate, endDate, status, limit } = {},
+  { startDate, endDate, status, limit, before } = {},
 ) {
   if (Boolean(startDate) !== Boolean(endDate)) {
     return Promise.reject(
@@ -186,6 +186,7 @@ export function getHostBookings(
     end_date: endDate,
     status,
     limit,
+    before,
   });
   return request(
     `/host/listings/${encodeURIComponent(listingId)}/bookings${query}`,
@@ -232,12 +233,6 @@ export function updateListing(listingId, changes) {
 
 export function deleteListing(listingId) {
   return request(`/listings/${encodeURIComponent(listingId)}`, {
-    method: "DELETE",
-  });
-}
-
-export function deleteListingImage(listingId) {
-  return request(`/listings/${encodeURIComponent(listingId)}/image`, {
     method: "DELETE",
   });
 }
@@ -303,10 +298,6 @@ export function getConfig() {
 
 export function generateDescription(details) {
   return post("/ai/generate-description", details);
-}
-
-export function aiSearch(query) {
-  return post("/listings/ai-search", { query });
 }
 
 export function getMe() {

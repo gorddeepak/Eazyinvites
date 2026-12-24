@@ -59,7 +59,7 @@ function Stars({ rating, label }) {
           key={star}
           aria-hidden="true"
           className={`size-4 ${
-            star <= rating ? "fill-earth text-earth" : "text-sand"
+            star <= rating ? "fill-earth text-earth" : "text-umber"
           }`}
         />
       ))}
@@ -86,7 +86,7 @@ function RatingInput({ value, onChange, disabled }) {
             <Star
               aria-hidden="true"
               className={`size-6 ${
-                star <= value ? "fill-earth text-earth" : "text-sand"
+                star <= value ? "fill-earth text-earth" : "text-umber"
               }`}
             />
           </button>
@@ -173,7 +173,7 @@ function ReviewCard({
                 ) : (
                   <Badge variant="secondary">No rating</Badge>
                 )}
-                {date && <span className="text-xs text-sand">{date}</span>}
+                {date && <span className="text-xs text-umber">{date}</span>}
               </div>
             </div>
           </div>
@@ -287,7 +287,7 @@ function ReviewCard({
   );
 }
 
-export default function ReviewsSection({ listingId }) {
+export default function ReviewsSection({ listingId, isOwner }) {
   const { user } = useAuth();
   const [reviews, setReviews] = useState([]);
   const [status, setStatus] = useState("loading");
@@ -414,9 +414,9 @@ export default function ReviewsSection({ listingId }) {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold text-ink">
-            Guest reviews
+            Community reviews
           </h2>
-          <p className="mt-1 text-sm text-sand">
+          <p className="mt-1 text-sm text-umber">
             {status === "ready"
               ? `${reviews.length} review${reviews.length === 1 ? "" : "s"}`
               : "Loading reviews…"}
@@ -510,7 +510,9 @@ export default function ReviewsSection({ listingId }) {
 
       <Separator className="my-8" />
 
-      {user ? (
+      {isOwner || (user && (status !== "ready" || reviews.some(
+        (review) => review.author?.id === user.id
+      ))) ? null : user ? (
         <Card className="rounded-2xl bg-white/70">
           <CardHeader>
             <CardTitle>Leave a review</CardTitle>
@@ -547,7 +549,7 @@ export default function ReviewsSection({ listingId }) {
                   onChange={(event) => setComment(event.target.value)}
                   disabled={submitting}
                 />
-                <p className="mt-1 text-right text-xs text-sand">
+                <p className="mt-1 text-right text-xs text-umber">
                   {comment.length}/2000
                 </p>
               </div>

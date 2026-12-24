@@ -66,6 +66,79 @@ Set the values in `backend/.env` before starting the API. At minimum, provide a
 MongoDB connection string and an authentication secret. Provider keys enable
 images, maps, and AI features.
 
+### Database setup and tests
+
+Use Python 3.12 or newer and Node.js 22.13 or newer. Include the database
+name in the MongoDB URI. Startup creates unique indexes for usernames,
+guest request IDs and new reviews. Resolve duplicate usernames before
+rollout. Existing reviews without a listing ID can remain unchanged.
+
+From `backend`, with the intended database configured and application
+writers stopped, run the following before serving booking requests.
+
+```bash
+python -m scripts.backfill_availability_guards --offline
+```
+
+The command builds the unique night index and checks existing stays and
+blocks. Resolve any reported overlaps and run it again. Never force the
+completion marker. Check /api/health/ready for booking readiness. The
+existing /api/health endpoint checks database connectivity only. Run guard
+reconciliation only while booking writes are stopped.
+
+For regression tests, start MongoDB on 127.0.0.1:27017, install
+requirements-dev.txt in the backend virtual environment and run
+python -m pytest -q from backend. The suite uses an isolated temporary
+database and fake provider credentials. Run `ruff check --select E9,F app scripts tests`
+for lint checks. From `frontend`, run `npm ci`, `npm run lint`, `npm test` and
+`npm run build`. Install Chromium once with `npx playwright install chromium`,
+then run `npm run test:browser`. This serves the built frontend on loopback
+port 4293 with mocked API responses and a fixed clock.
+
+### Booking and listing behavior
+
+- The business date follows India time. Guest requests allow up to 366 nights.
+  Manual blocks allow up to 3,660 nights. Checkout day is available to the next stay.
+- Reuse the same `request_id` for retries of one guest request. Reusing it with
+  different booking details returns a conflict. Older clients may omit the ID.
+- Hosts must resolve pending requests and active or upcoming stays before
+  removing a listing. Booking history keeps a listing archived and readable
+  from the host dashboard. A listing with no bookings is deleted permanently.
+- Community reviews allow one review per signed-in non-owner per listing.
+  A completed booking is not required.
+- New Cloudinary attachments need a matching upload by the same account.
+  Existing photos without a trusted upload record are retained at the provider.
+  Changes to photos on existing listings are saved immediately.
+
+### Implementation notes
+
+- Confirmations and manual blocks claim every occupied night through one
+  unique MongoDB index. Pending requests do not reserve dates. A retry can
+  reuse a guard only for the same resource and nights. Cancellation changes
+  the booking status before releasing its guard.
+- The calendar checks the visible months and the selected stay together.
+  A search result can go stale, so the API checks availability again when
+  the guest submits and when the host confirms.
+- Older listings may store a single cover photo or omit amenity data.
+  Keep the cover when converting to a gallery. Missing amenities mean the
+  host has not provided details. Keep the editor keys in sync with
+  `backend/app/amenities.py` and categories with `backend/app/schemas.py`.
+- Mira reads public listing data. The server validates search filters and
+  limits requests before sending text to the provider. Avoid automatic
+  retries because each model call can incur a charge.
+
+### Offline maintenance
+
+Stop all application writers before running the migration or reconciliation.
+The `--offline` flag confirms this operational step. It does not stop traffic.
+Use `python -m scripts.backfill_availability_guards --offline --reconcile`
+to remove stale guards after investigating their source records.
+
+Run `python -m scripts.cleanup_uploads` from `backend` to report unreferenced
+managed uploads older than 24 hours. Review the report and check the target
+database and Cloudinary account. With listing writes paused, add `--apply`
+to delete those assets. Failed provider deletions can be retried.
+
 ### Frontend
 
 ```bash
@@ -127,3 +200,21 @@ Render configuration:
 
 Do not commit `.env` files or provider credentials. Supply secrets through the
 Render environment settings.
+
+
+### Catalogue rollout
+
+The grid displays 24 cards and requests one extra to determine whether another
+page exists. The public list endpoint still supports clients without a limit.
+Search applies filters and sorting before returning a page.
+
+To generate static listing previews, set `LISTING_PAGES_API` to the public API
+origin during the frontend build. Refresh the build after catalogue changes.
+Serve generated `/listings/<id>/index.html` files before the SPA fallback.
+Without this option the browser still updates the title and canonical link.
+
+From `backend`, run `python -m scripts.catalog_report` with a read-only database
+connection to inspect installed indexes, time a first-page database query and
+list unverified Cloudinary references. The report scans listing photos. Run it
+off peak. Compare each item with provider upload history before recording any
+ownership. Unverified assets remain excluded from remote deletion.

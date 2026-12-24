@@ -1,7 +1,7 @@
 import { AMENITY_CATEGORIES, AMENITY_KEYS } from "../amenities";
 
 const labelClass =
-  "block text-[10px] font-bold uppercase tracking-[0.16em] text-sand";
+  "block text-[10px] font-bold uppercase tracking-[0.16em] text-umber";
 
 export default function AmenitiesEditor({
   value,
@@ -16,11 +16,11 @@ export default function AmenitiesEditor({
         <span className={labelClass} id="amenities-heading">
           Amenities
         </span>
-        <span className="text-xs font-semibold text-sand">
+        <span className="text-xs font-semibold text-umber">
           {selected} selected
         </span>
       </div>
-      <p className="mt-1 text-xs text-sand">
+      <p className="mt-1 text-xs text-umber">
         Let guests know what your property offers. Select all amenities
         available at your property.
       </p>

@@ -1,9 +1,20 @@
-import { addDays, compareDays, startOfDay } from "devignerui/date-range";
+import { addMonths, startOfMonth } from "devignerui/date-range";
 
-// Availability and booking dates are date-only values. They are deliberately
-// never routed through a UTC timestamp: `new Date("2026-11-03")` is UTC
-// midnight, which is the previous day in some timezones.
 const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const bookingDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+export function bookingToday(now = new Date()) {
+  const parts = bookingDateFormatter.formatToParts(now);
+  const year = Number(parts.find(({ type }) => type === "year").value);
+  const month = Number(parts.find(({ type }) => type === "month").value);
+  const day = Number(parts.find(({ type }) => type === "day").value);
+  return new Date(year, month - 1, day);
+}
 
 export function toDateOnly(date) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
@@ -43,9 +54,6 @@ export function parseDateOnly(value) {
   return date;
 }
 
-/** The unavailable status for a calendar day, or null when it is available.
- *  Ranges are half-open `[start_date, end_date)`, so the end date itself is
- *  free. Both confirmed bookings and manual blocks are unavailable. */
 export function getUnavailableStatus(date, ranges) {
   const key = toDateOnly(date);
   if (!key || !Array.isArray(ranges)) {
@@ -72,12 +80,6 @@ export function getUnavailableStatus(date, ranges) {
   return blocked;
 }
 
-/** The host calendar status for a day. Confirmed bookings and manual blocks
- *  are unavailable, while pending requests are shown but stay selectable.
- *  Rejected and cancelled bookings must be filtered out by the caller.
- *
- *  The half-open rule is shared with the guest calendar: a range occupies
- *  `[start_date, end_date)`, so its end date is never marked. */
 export function getHostDateStatus(date, ranges) {
   const unavailable = getUnavailableStatus(date, ranges);
   if (unavailable) {
@@ -104,23 +106,30 @@ export function getHostDateStatus(date, ranges) {
   return null;
 }
 
-/** Whether any occupied night in `[start, end)` is unavailable. The checkout
- *  date is exclusive and is never inspected. */
 export function rangeHasUnavailableNights(start, end, ranges) {
   if (!start || !end) {
     return false;
   }
 
-  const limit = startOfDay(end);
-  let cursor = startOfDay(start);
-  while (compareDays(cursor, limit) < 0) {
-    if (getUnavailableStatus(cursor, ranges)) {
-      return true;
-    }
-    cursor = addDays(cursor, 1);
-  }
+  const first = toDateOnly(start);
+  const last = toDateOnly(end);
+  return first < last && Boolean(ranges?.some((range) =>
+    (range.status === "blocked" || range.status === "confirmed") &&
+    range.start_date < last && range.end_date > first
+  ));
+}
 
-  return false;
+// Always check the selected nights, even while browsing other months.
+export function calendarWindow(month, range) {
+  const first = startOfMonth(month);
+  const start = toDateOnly(first);
+  const end = toDateOnly(addMonths(first, 2));
+  const checkIn = toDateOnly(range?.start);
+  const checkOut = toDateOnly(range?.end);
+  return {
+    start: checkIn && checkIn < start ? checkIn : start,
+    end: checkOut && checkOut > end ? checkOut : end,
+  };
 }
 
 /** Whether a calendar day sits inside the loaded availability window. */
@@ -133,8 +142,6 @@ export function isDateInWindow(date, window) {
   return window.start <= key && key < window.end;
 }
 
-/** Whether every occupied night of `[start, end)` is inside the loaded window.
- *  The exclusive checkout date may equal `window.end`. */
 export function isRangeInWindow(start, end, window) {
   if (!start || !end || !window) {
     return false;
