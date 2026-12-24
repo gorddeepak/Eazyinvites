@@ -38,8 +38,6 @@ _DUMMY_HASH = "0" * 1024
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     """Return a salt and hash in the format used by passport-local-mongoose."""
     salt = salt or secrets.token_hex(32)
-    # The plugin passes its hexadecimal salt string to crypto.pbkdf2 as text,
-    # so the UTF-8 bytes of that text are the salt here too. It is not decoded.
     digest = hashlib.pbkdf2_hmac(
         PASSWORD_DIGEST,
         password.encode("utf-8"),

@@ -1,7 +1,4 @@
-"""Shared helpers for MongoDB document models.
-
-Identifiers are BSON ObjectIds and timestamps are timezone-aware UTC datetimes.
-"""
+"""Shared helpers for MongoDB document models."""
 
 from datetime import datetime, timezone
 from typing import Annotated
@@ -16,11 +13,7 @@ def utc_now() -> datetime:
 
 
 def as_utc(value: datetime) -> datetime:
-    """Attach an explicit UTC timezone to a stored timestamp.
-
-    PyMongo reads BSON datetimes back as naive UTC, so an API response would
-    otherwise serialise without an offset and be ambiguous to clients.
-    """
+    """Attach an explicit UTC timezone to a stored timestamp."""
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
@@ -33,6 +26,4 @@ def _object_id(value: object) -> ObjectId:
     raise ValueError("must be a 24-character hexadecimal ObjectId")
 
 
-# Stored documents keep real ObjectIds, exactly like listings, users and
-# reviews. The validator only makes it convenient to build a model from JSON.
 ObjectIdField = Annotated[ObjectId, BeforeValidator(_object_id)]

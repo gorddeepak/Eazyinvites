@@ -1,4 +1,4 @@
-import logging
+from itertools import islice
 from typing import Annotated
 from uuid import uuid4
 
@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
-from . import amenities, geocoding, images
+from . import amenities, booking_dates, geocoding, images
 from .auth import get_current_user, require_trusted_origin
 from .database import get_database
 from .schemas import (
@@ -20,10 +20,9 @@ from .schemas import (
     ListingUpdate,
     Owner,
 )
-from .listing_search import ListingSearch, matching_listings
-from .uploads import read_validated_image
+from .listing_search import CARD_FIELDS, ListingSearch, matching_listings
+from .uploads import delete_image_if_unused, read_validated_image, require_owned_upload, store_upload
 
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/listings", tags=["listings"])
 
@@ -72,10 +71,10 @@ def _geometry(document: dict) -> dict | None:
         return None
 
 
-def _detail_fields(db: Database, document: dict) -> dict:
+def _detail_fields(db: Database, document: dict, owner: Owner | None = None) -> dict:
     detail = _card_fields(document)
     detail["description"] = document.get("description")
-    detail["owner"] = _owner(db, document.get("owner"))
+    detail["owner"] = owner or _owner(db, document.get("owner"))
     detail["geometry"] = _geometry(document)
     if detail["geometry"] is not None and document.get("location_precision") in (
         "exact",
@@ -84,8 +83,6 @@ def _detail_fields(db: Database, document: dict) -> dict:
         detail["location_precision"] = document["location_precision"]
     detail["images"] = images.normalize_images(document)
     detail["amenities"] = amenities.stored_amenities(document)
-    # Only expose capacity values that were actually stored. Legacy listings
-    # keep ``None`` so the response and the guest page do not invent numbers.
     for field in ("bedrooms", "beds", "bathrooms"):
         detail[field] = document.get(field)
     return detail
@@ -98,12 +95,8 @@ def _detail_or_503(db: Database, document: dict) -> dict:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
 
-def owned_listing(db: Database, listing_id: str, user: dict) -> dict:
-    """Return a listing owned by the authenticated user, or reject the request.
-
-    Shared by the listing management routes and the host dashboard. Another
-    user's listing is reported as missing so the API does not reveal it.
-    """
+def owned_listing(db: Database, listing_id: str, user: dict, *, include_archived=False) -> dict:
+    """Return a listing owned by the authenticated user, or reject the request."""
     if not ObjectId.is_valid(listing_id):
         raise HTTPException(status_code=400, detail="Invalid listing id")
 
@@ -112,9 +105,8 @@ def owned_listing(db: Database, listing_id: str, user: dict) -> dict:
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
-    # Another user's listing is reported as missing so the API does not reveal
-    # it. The owner comparison uses the stored ObjectId, never client input.
-    if document is None or document.get("owner") != user["_id"]:
+    if (document is None or document.get("owner") != user["_id"]
+            or (document.get("archived") and not include_archived)):
         raise HTTPException(status_code=404, detail="Listing not found")
     return document
 
@@ -133,31 +125,6 @@ def _geocode_location(location: str) -> dict:
         ) from exc
 
 
-def _delete_image_if_unused(db: Database, image: object) -> None:
-    """Delete a Cloudinary asset only when no listing still references it.
-
-    MongoDB and Cloudinary are not one transaction, so cleanup is best effort
-    and never breaks an otherwise successful request.
-    """
-    if not images.is_cloudinary_image(image):
-        return
-    public_id = image["filename"]
-    try:
-        referenced = db.listings.count_documents(
-            {
-                "$or": [
-                    {"image.filename": public_id},
-                    {"images.filename": public_id},
-                ]
-            }
-        )
-        if referenced > 0:
-            return
-        images.delete_image(public_id)
-    except (PyMongoError, images.ImageStorageError):
-        logger.warning("Could not delete unused image %s", public_id)
-
-
 def _cleanup_images(db: Database, document: dict) -> None:
     """Best-effort cleanup for every asset referenced by a listing."""
     seen = set()
@@ -166,7 +133,7 @@ def _cleanup_images(db: Database, document: dict) -> None:
         if public_id in seen:
             continue
         seen.add(public_id)
-        _delete_image_if_unused(db, image)
+        delete_image_if_unused(db, image, document["owner"])
 
 
 def _photo_from_upload(stored: dict) -> dict:
@@ -203,12 +170,7 @@ def _photos_from_payload(payload: ListingCreate) -> list[dict]:
 
 
 def _materialize_images(db: Database, document: dict) -> tuple[dict, list[dict]]:
-    """Persist legacy single-image data into the ordered images array.
-
-    Only writes when the normalized representation differs from what is
-    stored, and only if the stored value has not changed underneath us. The
-    caller always receives the freshest document and photo list.
-    """
+    """Persist legacy single-image data into the ordered images array."""
     photos = images.normalize_images(document)
     if not photos:
         return document, []
@@ -257,11 +219,12 @@ def _listing_images_update(photos: list[dict]) -> dict:
 
 
 @router.get("", response_model=list[ListingCard])
-def list_listings(db: Database = Depends(get_database)):
+def list_listings(db: Database = Depends(get_database), limit: Annotated[int | None, Query(ge=1, le=100)] = None):
     try:
-        # The existing browse page uses natural order with client-side category
-        # filtering, so no server-side filtering or pagination is needed here.
-        return [_card_fields(document) for document in db.listings.find({})]
+        documents = db.listings.find({"archived": {"$ne": True}}, CARD_FIELDS)
+        if limit:
+            documents = documents.sort("_id", 1).limit(limit)
+        return [_card_fields(document) for document in documents]
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -272,10 +235,18 @@ def search_listings(
     db: Database = Depends(get_database),
 ):
     try:
-        cards = [_card_fields(document) for document in matching_listings(db, filters)]
-        if filters.guests is not None:
-            cards.sort(key=lambda card: card["max_guests"] is None)
-        return cards
+        cards = map(_card_fields, matching_listings(db, filters))
+        if filters.limit and not (filters.guests or filters.sort or filters.q or filters.check_in):
+            return list(cards)
+        if filters.guests:
+            cards = sorted(cards, key=lambda card: card["max_guests"] is None)
+        if filters.sort:
+            direction = 1 if filters.sort == "ascending" else -1
+            cards = sorted(cards, key=lambda card: (
+                card["price"] is None, direction * (card["price"] or 0)
+            ))
+        end = filters.offset + filters.limit if filters.limit else None
+        return list(islice(cards, filters.offset, end))
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Search is temporarily unavailable") from exc
 
@@ -287,8 +258,9 @@ def list_my_listings(
     db: Database = Depends(get_database),
 ):
     try:
-        documents = db.listings.find({"owner": user["_id"]})
-        return [_detail_fields(db, document) for document in documents]
+        documents = db.listings.find({"owner": user["_id"], "archived": {"$ne": True}})
+        owner = Owner(id=str(user["_id"]), username=user["username"])
+        return [_detail_fields(db, document, owner) for document in documents]
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -300,7 +272,7 @@ def get_listing(listing_id: str, db: Database = Depends(get_database)):
 
     try:
         document = db.listings.find_one({"_id": ObjectId(listing_id)})
-        if document is None:
+        if document is None or document.get("archived"):
             raise HTTPException(status_code=404, detail="Listing not found")
 
         return _detail_fields(db, document)
@@ -315,19 +287,14 @@ def create_listing(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    # Ownership always comes from the verified session; any owner field in the
-    # request body is ignored because the schema does not accept one.
     photos = _photos_from_payload(payload)
-    # Older clients may omit the optional capacity fields. ``exclude_none``
-    # keeps them out of the document instead of storing explicit nulls.
+    for photo in photos:
+        require_owned_upload(db, user, photo)
     document = payload.model_dump(
         exclude={"image", "images"}, exclude_none=True
     )
     document["images"] = photos
     document["image"] = _cover(photos[0])
-    # A new listing is explicitly configured by its host. When an older client
-    # omits the field, store the canonical all-false object so the listing is
-    # never mistaken for one that has no amenity data at all.
     document["amenities"] = (
         payload.amenities.model_dump()
         if payload.amenities is not None
@@ -338,16 +305,14 @@ def create_listing(
     document["__v"] = 0
 
     if document.get("geometry") is None:
-        document["geometry"] = _geocode_location(payload.location)
-        # The server geocodes free text, so the pin is a locality/address
-        # match rather than a host-confirmed property point.
+        document["geometry"] = _geocode_location(f"{payload.location}, {payload.country}")
         document["location_precision"] = "approximate"
 
     try:
         result = db.listings.insert_one(document)
     except PyMongoError as exc:
         for photo in photos:
-            _delete_image_if_unused(db, photo)
+            delete_image_if_unused(db, photo, user["_id"])
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     return _detail_or_503(db, {"_id": result.inserted_id, **document})
@@ -371,30 +336,35 @@ def update_listing(
     old_photos = images.normalize_images(existing)
     old_cover = old_photos[0] if old_photos else None
     if new_image is not None:
+        require_owned_upload(db, user, new_image)
         new_photo = {**new_image, "id": uuid4().hex}
         # Replacing the cover keeps any other gallery photos in place.
         photos = [new_photo] + old_photos[1:]
         updates["images"] = photos
         updates["image"] = _cover(new_photo)
 
-    if payload.location is not None and payload.location != existing.get("location"):
-        # Only re-geocode when the free-text location actually changed, so an
-        # unrelated edit cannot drop or replace valid existing geometry.
-        updates["geometry"] = _geocode_location(payload.location)
+    if any(key in updates and updates[key] != existing.get(key) for key in ("location", "country")):
+        place = {**existing, **updates}
+        query = ", ".join(place[key] for key in ("location", "country") if place.get(key))
+        updates["geometry"] = _geocode_location(query)
         updates["location_precision"] = "approximate"
     elif payload.geometry is not None:
         updates["geometry"] = payload.geometry.model_dump()
 
     if updates:
         try:
-            db.listings.update_one({"_id": existing["_id"]}, {"$set": updates})
+            selector = {"_id": existing["_id"], "archived": {"$ne": True}}
+            if new_image is not None:
+                selector.update(images=existing.get("images"), image=existing.get("image"))
+            if not db.listings.update_one(selector, {"$set": updates}).matched_count:
+                raise HTTPException(status_code=409, detail="Listing changed. Refresh and try again.")
         except PyMongoError as exc:
             if new_image is not None:
-                _delete_image_if_unused(db, new_image)
+                delete_image_if_unused(db, new_image, user["_id"])
             raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
         if new_image is not None and old_cover != new_image:
-            _delete_image_if_unused(db, old_cover)
+            delete_image_if_unused(db, old_cover, user["_id"])
 
     return _detail_or_503(db, {**existing, **updates})
 
@@ -423,7 +393,7 @@ def upload_listing_photo(
 
     content = read_validated_image(file)
     try:
-        stored = images.upload_image(content)
+        stored = store_upload(db, user, content)
     except images.ImageStorageError as exc:
         raise HTTPException(
             status_code=503, detail="Image storage is unavailable"
@@ -431,8 +401,6 @@ def upload_listing_photo(
 
     photo = _photo_from_upload(stored)
     try:
-        # The size condition is evaluated by MongoDB in the same atomic update,
-        # so two concurrent uploads cannot both take the last slot.
         result = db.listings.update_one(
             {
                 "_id": existing["_id"],
@@ -465,12 +433,12 @@ def upload_listing_photo(
             ],
         )
     except PyMongoError as exc:
-        _delete_image_if_unused(db, stored)
+        delete_image_if_unused(db, stored, user["_id"])
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     if result.modified_count == 0:
         # Capacity was filled by a concurrent request after the check above.
-        _delete_image_if_unused(db, stored)
+        delete_image_if_unused(db, stored, user["_id"])
         raise HTTPException(
             status_code=409,
             detail=f"A listing can have at most {MAX_LISTING_IMAGES} photos",
@@ -501,8 +469,6 @@ def delete_listing_photo(
 
     remaining = [photo for photo in current if photo["id"] != image_id]
     try:
-        # The exact current array makes a concurrent edit a stale request
-        # rather than silently deleting a different photo.
         result = db.listings.update_one(
             {"_id": existing["_id"], "images": current},
             _listing_images_update(remaining),
@@ -510,12 +476,12 @@ def delete_listing_photo(
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
-    if result.modified_count == 0:
+    if result.matched_count == 0:
         raise HTTPException(
             status_code=409, detail="The photos changed. Refresh and try again."
         )
 
-    _delete_image_if_unused(db, target)
+    delete_image_if_unused(db, target, user["_id"])
     updated = db.listings.find_one({"_id": existing["_id"]})
     return _images_response(updated or {**existing, "images": remaining})
 
@@ -558,7 +524,7 @@ def reorder_listing_photos(
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
-    if result.modified_count == 0:
+    if result.matched_count == 0:
         raise HTTPException(
             status_code=409, detail="The photos changed. Refresh and try again."
         )
@@ -591,12 +557,12 @@ def delete_listing_image(
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
-    if result.modified_count == 0:
+    if result.matched_count == 0:
         raise HTTPException(
             status_code=409, detail="The photos changed. Refresh and try again."
         )
 
-    _delete_image_if_unused(db, removed)
+    delete_image_if_unused(db, removed, user["_id"])
     return {"ok": True}
 
 
@@ -608,19 +574,40 @@ def delete_listing(
     _: None = Depends(require_trusted_origin),
 ):
     existing = owned_listing(db, listing_id, user)
-    # Deleting a listing also removes the reviews it references.
-    review_ids = [
-        review_id
-        for review_id in existing.get("review") or []
-        if isinstance(review_id, ObjectId)
-    ]
-
+    key = {"_id": existing["_id"], "owner": user["_id"]}
+    claimed = db.listings.update_one(
+        {**key, "archived": {"$ne": True}}, {"$set": {"archived": True}}
+    )
+    if not claimed.matched_count:
+        raise HTTPException(status_code=409, detail="This stay has already been removed.")
+    scope = {"listing_id": existing["_id"]}
     try:
-        db.listings.delete_one({"_id": existing["_id"]})
-        if review_ids:
-            db.reviews.delete_many({"_id": {"$in": review_ids}})
-    except PyMongoError as exc:
-        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+        active = db.bookings.find_one({
+            **scope,
+            "$or": [
+                {"status": "pending"},
+                {"status": "confirmed", "check_out": {"$gt": booking_dates.booking_today().isoformat()}},
+            ],
+        }, {"_id": 1})
+        if active:
+            raise HTTPException(
+                status_code=409,
+                detail="Resolve pending requests and upcoming or active bookings before removing this stay.",
+            )
+        keep_history = db.bookings.find_one(scope, {"_id": 1}) is not None
+    except (HTTPException, PyMongoError):
+        db.listings.update_one(key, {"$unset": {"archived": ""}})
+        raise
 
+    if keep_history:
+        # Retain historical details for the guest and host, hidden from discovery.
+        return {"ok": True, "archived": True}
+
+    db.listings.delete_one(key)
+    db.blocked_dates.delete_many(scope)
+    db.availability_guards.delete_many({**scope, "resource_type": "blocked_date"})
+    review_ids = [v for v in existing.get("review") or [] if isinstance(v, ObjectId)]
+    if review_ids:
+        db.reviews.delete_many({"_id": {"$in": review_ids}})
     _cleanup_images(db, existing)
     return {"ok": True}

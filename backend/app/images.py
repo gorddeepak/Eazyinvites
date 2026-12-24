@@ -1,9 +1,4 @@
-"""Cloudinary storage and listing photo normalization.
-
-Listings may store a legacy single ``image`` or an ordered ``images`` array; the
-array order is authoritative and index 0 is the cover. ``filename`` is the
-Cloudinary public id.
-"""
+"""Cloudinary storage and listing photo normalization."""
 
 import hashlib
 import logging
@@ -64,11 +59,7 @@ def upload_image(content: bytes) -> dict:
 
 
 def is_cloudinary_image(image: object) -> bool:
-    """Return True when a stored image is a Cloudinary asset we may delete.
-
-    Seeded listings store an arbitrary ``filename`` even for Unsplash and
-    local ``/images`` URLs, so the URL host is the only reliable signal.
-    """
+    """Recognize Cloudinary URLs. Deletion also requires an upload record."""
     if not isinstance(image, dict):
         return False
     url = image.get("url")
@@ -89,19 +80,16 @@ def delete_image(public_id: str) -> None:
 
     try:
         cloudinary.config(secure=True, **credentials)
-        cloudinary.uploader.destroy(public_id, invalidate=True)
+        response = cloudinary.uploader.destroy(public_id, invalidate=True)
+        if response.get("result") not in {"ok", "not found"}:
+            raise ImageStorageError("Image deletion failed")
     except CloudinaryError as exc:
         raise ImageStorageError("Image deletion failed") from exc
     logger.info("Deleted Cloudinary image %s", public_id)
 
 
 def _photo_id(image: dict) -> str:
-    """Return the stable API identifier for a stored image.
-
-    New uploads already carry an id. Older records (including legacy single
-    image documents) get a deterministic id derived from their stored Cloudinary
-    identity so the same image is addressable across requests.
-    """
+    """Return the stable API identifier for a stored image."""
     existing = image.get("id")
     if isinstance(existing, str) and existing:
         return existing
@@ -110,11 +98,7 @@ def _photo_id(image: dict) -> str:
 
 
 def normalize_photo(image: object) -> dict | None:
-    """Return a usable photo object, or None for malformed stored data.
-
-    Extra stored metadata is preserved. The URL and Cloudinary public id are
-    required for a photo to be addressable and safely deletable.
-    """
+    """Return a usable photo object, or None for malformed stored data."""
     if not isinstance(image, dict):
         return None
 
@@ -153,12 +137,7 @@ def legacy_image(document: object) -> dict | None:
 
 
 def normalize_images(document: object) -> list[dict]:
-    """Return the listing's photos in display order.
-
-    A valid ``images`` array always wins. Only listings without usable array
-    entries fall back to the legacy single ``image`` field, so the cover is
-    never duplicated.
-    """
+    """Return the listing's photos in display order."""
     photos = array_images(document)
     if photos:
         return photos
@@ -167,11 +146,7 @@ def normalize_images(document: object) -> list[dict]:
 
 
 def stored_images(document: object) -> list[dict]:
-    """Return every photo referenced by either storage format.
-
-    Used for cleanup when a listing is deleted or an image is replaced, where
-    an older ``image`` field may still reference an asset alongside the array.
-    """
+    """Return every photo referenced by either storage format."""
     photos = array_images(document)
     fallback = legacy_image(document)
     if fallback is not None:
@@ -182,11 +157,7 @@ def stored_images(document: object) -> list[dict]:
 
 
 def cover_image_url(document: object) -> str | None:
-    """Return the first usable URL without requiring full photo metadata.
-
-    Listing cards and booking responses only need the cover, so this accepts
-    documents projected with just ``images.url`` or ``image.url``.
-    """
+    """Return the first usable URL without requiring full photo metadata."""
     raw = document.get("images") if isinstance(document, dict) else None
     if isinstance(raw, list):
         for item in raw:

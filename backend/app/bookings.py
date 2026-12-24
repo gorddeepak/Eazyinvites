@@ -1,8 +1,4 @@
-"""Booking document model with a price and guest snapshot.
-
-Amounts are whole Indian rupees; ``total_amount`` is the stored nightly price
-times the number of nights. ``status`` and ``payment_status`` are independent.
-"""
+"""Booking document model with a price and guest snapshot."""
 
 from datetime import datetime
 from typing import Literal
@@ -45,15 +41,7 @@ class GuestSnapshot(BaseModel):
 
 
 class BookingDocument(BookingDates):
-    """A validated booking ready to be written to the ``bookings`` collection.
-
-    ``listing_id``, ``owner_id`` and ``guest_id`` are stored as ObjectIds. The
-    future API must derive ``guest_id`` from the authenticated user and
-    ``owner_id`` from the listing rather than trusting request values.
-
-    ``created_at`` and ``updated_at`` are set when the model is built; a future
-    write path must refresh ``updated_at`` whenever it changes a stored booking.
-    """
+    """A validated booking ready to be written to the bookings collection."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -62,8 +50,6 @@ class BookingDocument(BookingDates):
         populate_by_name=True,
     )
 
-    # MongoDB assigns ``_id`` on insert. The alias keeps the stored field name
-    # exact while letting Python code use ``id``.
     id: ObjectIdField | None = Field(default=None, alias="_id")
 
     listing_id: ObjectIdField

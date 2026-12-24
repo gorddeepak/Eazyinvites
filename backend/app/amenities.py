@@ -1,9 +1,4 @@
-"""Canonical listing amenity catalogue and storage helpers.
-
-Keep the keys synchronized with ``frontend/src/amenities.js``. A missing
-``amenities`` field means the host never configured them, so it must not be
-rendered as thirty-one unavailable facilities.
-"""
+"""Canonical listing amenity catalogue and storage helpers."""
 
 # (key, display name, category)
 AMENITY_CATALOG = (
@@ -50,12 +45,7 @@ def default_amenities() -> dict[str, bool]:
 
 
 def stored_amenities(document: object) -> dict[str, bool] | None:
-    """Return a configured amenity object, or None for legacy listings.
-
-    Only known keys with real boolean values are returned. A missing or empty
-    field, or one containing only malformed entries, is treated as "not
-    configured" rather than advertising every facility as unavailable.
-    """
+    """Return a configured amenity object, or None for legacy listings."""
     raw = document.get("amenities") if isinstance(document, dict) else None
     if not isinstance(raw, dict) or not raw:
         return None

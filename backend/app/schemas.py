@@ -1,4 +1,5 @@
 import math
+import re
 from datetime import date, datetime
 from typing import Annotated, Literal
 
@@ -84,11 +85,7 @@ class ListingImage(BaseModel):
 
 
 class ListingPhoto(ListingImage):
-    """An ordered listing photo returned by the image management API.
-
-    ``id`` is a stable, server-generated identifier used to delete or reorder a
-    photo. ``filename`` remains the Cloudinary public id.
-    """
+    """An ordered listing photo returned by the image management API."""
 
     id: str = Field(min_length=1, max_length=100)
 
@@ -106,13 +103,7 @@ class ListingImageOrder(BaseModel):
 
 
 class Amenities(BaseModel):
-    """The complete 31-key amenity configuration for a listing.
-
-    ``StrictBool`` rejects strings and numbers, and ``extra="forbid"`` rejects
-    unknown keys, so malformed amenity data cannot silently become available.
-    All keys are required because the host editor always submits the complete
-    catalogue.
-    """
+    """The complete 31-key amenity configuration for a listing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -155,8 +146,6 @@ class Owner(BaseModel):
 
 
 class ReviewAuthor(Owner):
-    # Optional display name, used when an account has a friendlier name than
-    # its login handle (for example, seeded demo reviewers).
     name: str | None = None
 
 
@@ -175,13 +164,9 @@ class ListingDetail(ListingCard):
     description: str | None
     owner: Owner | None
     geometry: GeoPoint | None
-    # Only meaningful alongside geometry. Imported catalogue pins are
-    # locality-level, so the UI must not present them as exact addresses.
     location_precision: Literal["exact", "approximate"] | None = None
     images: list[ListingPhoto]
     amenities: dict[str, bool] | None = None
-    # Capacity details are optional so listings created before these fields
-    # existed still serialise. Missing values are never invented.
     bedrooms: int | None = None
     beds: int | None = None
     bathrooms: float | None = None
@@ -194,9 +179,6 @@ def _reject_bool_or_string(value):
     return value
 
 
-# StrictInt rejects booleans, numeric strings, and fractional values, which is
-# what the listing capacity contract requires. Bathrooms accept fractions but
-# still reject booleans and strings.
 MaxGuests = Annotated[StrictInt, Field(ge=1)]
 Bedrooms = Annotated[StrictInt, Field(ge=0)]
 Beds = Annotated[StrictInt, Field(ge=1)]
@@ -212,17 +194,12 @@ class ListingCreate(BaseModel):
     location: str = Field(min_length=1, max_length=200)
     country: str = Field(min_length=1, max_length=100)
     category: Category
-    # Existing clients send one ``image``. The multi-image form sends an
-    # ordered ``images`` array instead. Both are accepted, and at least one
-    # photo is required.
     image: ListingImage | None = None
     images: list[ListingImage] | None = Field(
         default=None, max_length=MAX_LISTING_IMAGES
     )
     amenities: Amenities | None = None
     geometry: GeoPoint | None = None
-    # Optional at the API level for older clients; the host form requires them
-    # for new listings. Omitted values are simply not stored.
     max_guests: MaxGuests | None = None
     bedrooms: Bedrooms | None = None
     beds: Beds | None = None
@@ -260,8 +237,6 @@ def _reject_bool(value):
     return value
 
 
-# The review contract used by existing listing data: an integer rating and a
-# non-empty comment. 2000 characters is a new API safety limit.
 Rating = Annotated[int, BeforeValidator(_reject_bool), Field(ge=1, le=5)]
 
 
@@ -302,7 +277,7 @@ class DescriptionRequest(BaseModel):
     location: str = Field(min_length=1, max_length=200)
     country: str | None = Field(default=None, max_length=100)
     category: Category
-    details: str | None = Field(default=None, max_length=1000)
+    details: str | None = Field(default=None, max_length=5000)
 
 
 class DescriptionResponse(BaseModel):
@@ -349,11 +324,7 @@ class AuthUser(BaseModel):
 
 
 class AvailabilityQuery(BaseModel):
-    """Strict date-only query parameters for a listing availability request.
-
-    The window uses the same half-open ``[start_date, end_date)`` convention as
-    bookings and manual blocks.
-    """
+    """Strict date-only query parameters for a listing availability request."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -368,11 +339,7 @@ class AvailabilityQuery(BaseModel):
 
 
 class UnavailableRange(BaseModel):
-    """A half-open unavailable range that is safe to expose publicly.
-
-    ``status`` is ``confirmed`` for a confirmed booking and ``blocked`` for a
-    manual host block. No guest, owner, payment or note fields are included.
-    """
+    """A half-open unavailable range that is safe to expose publicly."""
 
     start_date: date
     end_date: date
@@ -392,26 +359,30 @@ class AvailabilityCheck(BaseModel):
 
 
 class BookingCreateRequest(BaseModel):
-    """Guest-supplied booking fields.
-
-    Identity, ownership, price, totals and statuses are derived by the server.
-    ``extra="forbid"`` rejects attempts to supply those fields.
-    """
+    """Guest-supplied booking fields."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     check_in: DateOnly
     check_out: DateOnly
     guests: MaxGuests
-    # Guest profiles do not store a phone number, so the guest supplies it with
-    # the request and the server snapshots it onto the booking.
+    request_id: str | None = Field(default=None, min_length=1, max_length=80)
     guest_phone: str = Field(min_length=1, max_length=30)
     guest_message: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("guest_phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        if not re.fullmatch(r"\+?[0-9 ().-]+", value) or len(re.findall("[0-9]", value)) < 7:
+            raise ValueError("Enter a valid phone number with at least 7 digits.")
+        return value
 
     @model_validator(mode="after")
     def _validate_stay(self):
         # Reuse the canonical stay validator rather than duplicating it.
-        BookingDates(check_in=self.check_in, check_out=self.check_out)
+        stay = BookingDates(check_in=self.check_in, check_out=self.check_out)
+        if stay.total_nights > 366:
+            raise ValueError("Request up to 366 nights at a time.")
         return self
 
 
@@ -435,11 +406,7 @@ class BookingPublic(BaseModel):
 
 
 class HostListingSummary(BaseModel):
-    """Lightweight property entry for the host dashboard selector.
-
-    Deliberately excludes description, owner, geometry and review ids: the
-    dashboard only needs enough to identify and price the property.
-    """
+    """Lightweight property entry for the host dashboard selector."""
 
     id: str
     title: str | None
@@ -447,14 +414,11 @@ class HostListingSummary(BaseModel):
     location: str | None
     country: str | None
     price: int | float | None
+    archived: bool = False
 
 
 class HostBooking(BaseModel):
-    """A booking as shown to the host who owns its listing.
-
-    Includes the guest contact snapshot because the host must be able to reply.
-    It never includes authentication records or the guest's other bookings.
-    """
+    """A booking as shown to the host who owns its listing."""
 
     id: str
     listing_id: str
@@ -487,12 +451,13 @@ class HostBlockedDate(BaseModel):
 
 
 class HostBlockedDateCreate(BlockedDateCreate):
-    """Host-supplied manual block fields.
-
-    Ownership, listing and timestamps are derived by the server, so
-    ``extra="forbid"`` inherited from :class:`BlockedDateCreate` rejects any
-    attempt to supply them.
-    """
+    """Host-supplied manual block fields."""
 
     reason: BlockedDateReason
     note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_block_length(self):
+        if nights_between(self.start_date, self.end_date) > 3660:
+            raise ValueError("Block up to 3660 nights at a time.")
+        return self

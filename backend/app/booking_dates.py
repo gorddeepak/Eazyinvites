@@ -1,11 +1,7 @@
-"""Date-only booking and blocked-range models using ``[start, end)``.
-
-Dates are stored as ``YYYY-MM-DD`` strings and never routed through UTC
-timestamps, so a calendar day cannot shift across timezones.
-"""
+"""Date-only booking and blocked-range models using [start, end)."""
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 
 from pydantic import (
@@ -16,16 +12,18 @@ from pydantic import (
     model_validator,
 )
 
+BOOKING_TIMEZONE = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+def booking_today() -> date:
+    return datetime.now(BOOKING_TIMEZONE).date()
+
+
 _DATE_ONLY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _date_only(value: object) -> date:
-    """Accept only a date object or a strict ``YYYY-MM-DD`` string.
-
-    Datetimes, timestamps and non-ISO strings are rejected on purpose: passing
-    them through would invite timezone conversions that change the calendar
-    date.
-    """
+    """Accept only a date object or a strict YYYY-MM-DD string."""
     if isinstance(value, datetime):
         raise ValueError(
             "must be a date-only value in YYYY-MM-DD format, not a datetime"
@@ -49,11 +47,7 @@ DateOnly = Annotated[date, BeforeValidator(_date_only)]
 
 
 def nights_between(start: date, end: date) -> int:
-    """Calendar days in the half-open interval ``[start, end)``.
-
-    For a booking this is the number of occupied nights. It is negative when
-    ``end`` is earlier than ``start``; the models below reject that case.
-    """
+    """Calendar days in the half-open interval [start, end)."""
     return (end - start).days
 
 
@@ -64,12 +58,7 @@ def occupied_nights(start: date, end: date) -> tuple[date, ...]:
 
 
 class BookingDates(BaseModel):
-    """Validated booking dates for the half-open interval ``[check_in, check_out)``.
-
-    ``total_nights`` may be supplied by a client, but it is only accepted when
-    it matches the calendar-day difference. The field is always populated with
-    the derived value so stored records and responses cannot disagree.
-    """
+    """Validated booking dates for the half-open interval [check_in, check_out)."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -103,19 +92,11 @@ class BookingDates(BaseModel):
 
 
 class BookingCreate(BookingDates):
-    """Date-only booking request.
-
-    The full booking document in :mod:`app.bookings` builds on this model, so
-    both share exactly the same stay validation and storage format.
-    """
+    """Date-only booking request."""
 
 
 class BlockedDateRange(BaseModel):
-    """Validated manual availability block using ``[start_date, end_date)``.
-
-    For example, 2026-11-03 to 2026-11-05 blocks 2026-11-03 and 2026-11-04.
-    The guest may check in on 2026-11-05 when nothing else blocks it.
-    """
+    """Validated manual availability block using [start_date, end_date)."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -140,8 +121,4 @@ class BlockedDateRange(BaseModel):
 
 
 class BlockedDateCreate(BlockedDateRange):
-    """Date-only blocked range request.
-
-    The full blocked-date document in :mod:`app.blocked_dates` builds on this
-    model, so both share exactly the same range validation and storage format.
-    """
+    """Date-only blocked range request."""

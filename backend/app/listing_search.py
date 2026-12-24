@@ -3,18 +3,21 @@
 import os
 import re
 from difflib import SequenceMatcher
-from typing import Annotated
+from itertools import batched
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pymongo.database import Database
 
 from .amenities import AMENITY_KEY_SET
-from .availability import check_availability
+from . import booking_dates
+from .availability import unavailable_listing_ids
 from .booking_dates import BookingDates, DateOnly
 
 SEARCH_FIELDS = ("title", "location", "country", "category", "description")
 CARD_FIELDS = {
-    field: 1 for field in (*SEARCH_FIELDS, "price", "image", "images.url", "max_guests")
+    field: 1 for field in ("title", "location", "country", "category", "price",
+                           "image.url", "images.url", "max_guests")
 }
 WORD_PATTERN = re.compile(r"\w+")
 CONNECTING_WORDS = {"a", "an", "the", "in", "at", "with", "for"}
@@ -45,6 +48,10 @@ def matches_words(content: str, words: list[str]) -> bool:
 class ListingSearch(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    offset: int = Field(default=0, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=100)
+    category: str | None = Field(default=None, max_length=100)
+    sort: Literal["ascending", "descending"] | None = None
     q: str = Field(default="", max_length=160)
     destination: str | None = Field(default=None, max_length=160)
     max_price: Annotated[int, Field(ge=0)] | None = None
@@ -60,12 +67,18 @@ class ListingSearch(BaseModel):
         if self.check_in is not None or self.check_out is not None:
             if self.check_in is None or self.check_out is None:
                 raise ValueError("Enter both check-in and checkout dates.")
-            BookingDates(check_in=self.check_in, check_out=self.check_out)
+            stay = BookingDates(check_in=self.check_in, check_out=self.check_out)
+            if self.check_in < booking_dates.booking_today():
+                raise ValueError("Choose dates from today onwards (India time).")
+            if stay.total_nights > 366:
+                raise ValueError("Request up to 366 nights at a time.")
         return self
 
 
 def matching_listings(db: Database, filters: ListingSearch):
-    match = {}
+    match = {"archived": {"$ne": True}}
+    if filters.category:
+        match["category"] = filters.category
     if filters.destination:
         destination = re.escape(filters.destination)
         match["location"] = {
@@ -75,8 +88,6 @@ def matching_listings(db: Database, filters: ListingSearch):
     if filters.max_price is not None:
         match["price"] = {"$lte": filters.max_price}
     if filters.guests is not None:
-        # Older listings may omit capacity. Include them as unconfirmed so
-        # browsing still works while booking continues to require capacity.
         match["$or"] = [
             {"max_guests": {"$gte": filters.guests}},
             {"max_guests": None},
@@ -102,18 +113,30 @@ def matching_listings(db: Database, filters: ListingSearch):
             {"$project": CARD_FIELDS},
         ])
     else:
-        documents = db.listings.find(match, CARD_FIELDS)
+        projection = {**CARD_FIELDS, "description": 1} if words else CARD_FIELDS
+        documents = db.listings.find(match, projection)
+        if filters.limit:
+            documents = documents.sort("_id", 1)
+            if not filters.q and not filters.sort and not filters.guests and not filters.check_in:
+                yield from documents.skip(filters.offset).limit(filters.limit)
+                return
 
     # Local databases can still search the catalog before an Atlas index is set up.
     local_words = words if not index else []
-    for document in documents:
-        if local_words:
-            content = " ".join(
-                str(document.get(field) or "") for field in SEARCH_FIELDS
-            ).casefold()
-            if not matches_words(content, local_words):
-                continue
-        if filters.check_in is None or check_availability(
-            db, document["_id"], filters.check_in, filters.check_out
-        ).available:
-            yield document
+    if local_words:
+        documents = (
+            document for document in documents
+            if matches_words(
+                " ".join(str(document.get(field) or "") for field in SEARCH_FIELDS).casefold(),
+                local_words,
+            )
+        )
+    if filters.check_in is None:
+        yield from documents
+        return
+
+    for batch in batched(documents, 500):
+        unavailable = unavailable_listing_ids(
+            db, [doc["_id"] for doc in batch], filters.check_in, filters.check_out
+        )
+        yield from (doc for doc in batch if doc["_id"] not in unavailable)

@@ -1,8 +1,4 @@
-"""MapTiler forward geocoding for listing create/update.
-
-The server turns a free-text location into a GeoJSON Point; the browser never
-sends geometry.
-"""
+"""MapTiler forward geocoding for listing create/update."""
 
 from urllib.parse import quote
 

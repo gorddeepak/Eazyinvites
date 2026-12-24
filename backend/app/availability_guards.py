@@ -1,17 +1,11 @@
-"""Atomic availability guards for confirmed bookings and manual blocks.
+"""Atomic availability guards for confirmed bookings and manual blocks."""
 
-One guard document lists every occupied night for one resource. A unique
-compound multikey index on ``(listing_id, occupied_dates)`` rejects a second
-guard that claims any of the same nights, even across racing processes.
-Acquisition and release are ordered to fail closed.
-"""
-
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Iterable
 
 from bson import ObjectId
 from pymongo.database import Database
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import DuplicateKeyError
 
 from .booking_dates import occupied_nights
 from .documents import utc_now
@@ -25,8 +19,6 @@ GUARDS_COLLECTION = "availability_guards"
 MIGRATION_MARKERS_COLLECTION = "migration_markers"
 MIGRATION_MARKER_ID = "availability_guards_v1"
 
-# Keep guards removed only after this grace period. It protects the short window
-# between acquiring a guard and inserting or confirming its source record.
 STALE_GUARD_GRACE_SECONDS = 300
 
 BOOKING = "booking"
@@ -68,15 +60,10 @@ def _as_date(value: date | str) -> date:
 
 
 def occupied_date_strings(start_date: date | str, end_date: date | str) -> list[str]:
-    """Return every occupied night as a ``YYYY-MM-DD`` string.
-
-    The interval is half-open, so the end date is never included. The result is
-    de-duplicated because MongoDB does not enforce uniqueness inside a single
-    guard document.
-    """
+    """Return every occupied night as a YYYY-MM-DD string."""
     start = _as_date(start_date)
     end = _as_date(end_date)
-    return sorted({night.isoformat() for night in occupied_nights(start, end)})
+    return [night.isoformat() for night in occupied_nights(start, end)]
 
 
 def guard_id(resource_type: str, resource_id: ObjectId | str) -> str:
@@ -105,8 +92,6 @@ def _dates_match(document: dict, occupied_dates: list[str]) -> bool:
     stored = document.get("occupied_dates")
     if not isinstance(stored, list):
         return False
-    # Duplicates in a single document are a data-integrity problem even though
-    # MongoDB itself allows them.
     return len(stored) == len(set(stored)) and set(stored) == set(occupied_dates)
 
 
@@ -118,13 +103,7 @@ def acquire_guard(
     start_date: date | str,
     end_date: date | str,
 ) -> str:
-    """Claim every night of a resource for a listing.
-
-    Returns the deterministic guard id. Re-acquiring the exact same resource and
-    dates is idempotent. A different resource claiming any of the same nights
-    raises :class:`AvailabilityConflict`; the same resource with different dates
-    or listing information raises :class:`GuardIntegrityError`.
-    """
+    """Claim every night of a resource for a listing."""
     listing_object_id = _as_object_id(listing_id)
     resource_object_id = _as_object_id(resource_id)
     dates = occupied_date_strings(start_date, end_date)
@@ -163,11 +142,7 @@ def release_guard(
     resource_type: str,
     resource_id: ObjectId | str,
 ) -> bool:
-    """Remove the guard for one resource, returning whether it existed.
-
-    The delete is scoped by both the deterministic id and the resource identity
-    so a caller can never remove another resource's guard.
-    """
+    """Remove the guard for one resource, returning whether it existed."""
     resource_object_id = _as_object_id(resource_id)
     result = db[GUARDS_COLLECTION].delete_one(
         {
@@ -198,12 +173,7 @@ def guard_index_ready(db: Database) -> bool:
 
 
 def require_guard_migration(db: Database) -> None:
-    """Raise when guarded writes must fail closed.
-
-    Both the migration marker and the unique index are checked. A completed
-    backfill without the index would silently allow overlapping claims, so it
-    is treated as not ready.
-    """
+    """Raise when guarded writes must fail closed."""
     if not guard_migration_complete(db):
         raise GuardMigrationIncomplete("Availability protection is not ready")
     if not guard_index_ready(db):
@@ -271,16 +241,8 @@ def _source_dates(resource_type: str, document: dict) -> list[str]:
 
 
 def backfill_availability_guards(db: Database) -> dict:
-    """Create guards for every existing confirmed booking and manual block.
-
-    The migration is idempotent and safe to rerun. It never deletes or changes a
-    source record. Legacy overlaps are reported for both resources and leave the
-    migration marker incomplete so guarded writes keep failing closed.
-
-    The unique guard index is created first; if existing guard data prevents
-    that, the error propagates to the caller and the migration is not marked
-    complete.
-    """
+    """Create guards for every existing confirmed booking and manual block."""
+    _write_marker(db, "incomplete", {}, [])
     ensure_guard_index(db)
 
     counts = {
@@ -385,8 +347,6 @@ def backfill_availability_guards(db: Database) -> dict:
                 )
             continue
 
-        # The duplicate came from a different guard that already claims one of
-        # these nights. Report both sides without choosing a winner.
         overlapping_guards = list(
             db[GUARDS_COLLECTION].find(
                 {
@@ -466,18 +426,7 @@ def reconcile_stale_guards(
     grace_seconds: int = STALE_GUARD_GRACE_SECONDS,
     now: datetime | None = None,
 ) -> dict:
-    """Remove guards whose source record is inactive or missing.
-
-    Every guard is checked against its own source record. A guard is only
-    removed when the source is absent, cancelled, rejected, or (for a booking)
-    still pending, and the guard is older than ``grace_seconds``. Recent guards
-    are kept because creation and confirmation acquire the guard before writing
-    the source record.
-
-    Guards whose source still exists but whose listing or dates disagree are
-    reported as integrity issues and kept, because removing them could make
-    active dates bookable.
-    """
+    """Remove guards whose source record is inactive or missing."""
     now = now or utc_now()
     removed: list[dict] = []
     issues: list[dict] = []

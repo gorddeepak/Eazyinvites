@@ -1,10 +1,4 @@
-"""Host dashboard APIs, scoped to the authenticated listing owner.
-
-Ownership comes from the listing's ``owner`` ObjectId; another user's listing is
-reported as missing. Writes acquire an availability guard before the active
-record and release it after deactivation, so an interrupted request fails
-closed.
-"""
+"""Host dashboard APIs, scoped to the authenticated listing owner."""
 
 import logging
 from typing import Annotated
@@ -15,7 +9,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
-from . import images
+from . import booking_dates, images
 from .auth import get_current_user, require_trusted_origin
 from .availability import check_availability, conflict_detail, unavailable_ranges
 from .availability_guards import (
@@ -47,10 +41,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/host", tags=["host"])
 
-# Only the fields each response needs. Descriptions, reviews, owner documents
-# and authentication records are never selected.
 HOST_LISTING_FIELDS = {
     "title": 1,
+    "archived": 1,
     "image": 1,
     "images.url": 1,
     "location": 1,
@@ -82,8 +75,6 @@ HOST_BLOCK_FIELDS = {
     "created_at": 1,
 }
 
-# There is no pagination elsewhere in the API yet, but a host's booking history
-# can grow without bound, so every listing response is capped.
 DEFAULT_BOOKING_LIMIT = 200
 MAX_BOOKING_LIMIT = 500
 
@@ -92,11 +83,7 @@ def _date_window(
     start_date: Annotated[DateOnly | None, Query()] = None,
     end_date: Annotated[DateOnly | None, Query()] = None,
 ) -> tuple[str, str] | None:
-    """Validate an optional half-open date window shared by the list routes.
-
-    Both bounds are optional, but a window is all-or-nothing and must contain
-    at least one night, matching the public availability API.
-    """
+    """Validate an optional half-open date window shared by the list routes."""
     if start_date is None and end_date is None:
         return None
     if start_date is None or end_date is None:
@@ -115,6 +102,7 @@ def _host_listing(document: dict) -> dict:
     return {
         "id": str(document["_id"]),
         "title": document.get("title"),
+        "archived": document.get("archived", False),
         "image_url": images.cover_image_url(document),
         "location": document.get("location"),
         "country": document.get("country"),
@@ -221,12 +209,7 @@ def _raise_conflict(
 
 
 def _release_booking_guard(db: Database, booking_id: ObjectId, detail: str) -> None:
-    """Release a guard after its booking has become inactive.
-
-    A failure here leaves the stale guard blocking availability, which is safer
-    than exposing dates that may still be active. The caller reports the
-    cleanup failure so a retry can finish it.
-    """
+    """Release a guard after its booking has become inactive."""
     try:
         release_guard(db, BOOKING, booking_id)
     except PyMongoError as exc:
@@ -265,8 +248,6 @@ def _reject_overlapping_pending(
         },
     )
 
-    # A pending booking normally has no guard, but a previous failed accept may
-    # have left one. Release it only after confirming the source is rejected.
     guarded_ids = [
         guard["resource_id"]
         for guard in db[GUARDS_COLLECTION].find(
@@ -283,8 +264,6 @@ def _reject_overlapping_pending(
             try:
                 release_guard(db, BOOKING, resource_id)
             except PyMongoError:
-                # The rejection itself succeeded. A stale guard fails closed
-                # and can be removed by the reconciliation command.
                 logger.warning(
                     "Could not release guard for rejected booking %s",
                     resource_id,
@@ -315,29 +294,29 @@ def list_host_bookings(
     listing_id: str,
     window: tuple[str, str] | None = Depends(_date_window),
     status: Annotated[BookingStatus | None, Query()] = None,
+    before: str | None = None,
     limit: Annotated[
         int, Query(ge=1, le=MAX_BOOKING_LIMIT)
     ] = DEFAULT_BOOKING_LIMIT,
     user: dict = Depends(get_current_user),
     db: Database = Depends(get_database),
 ):
-    """Return bookings for one property, newest request first.
-
-    ``status`` narrows the result to a single booking state. Without a date
-    window the most recent ``limit`` bookings are returned, which keeps the
-    response bounded for a long-lived listing.
-    """
-    listing = owned_listing(db, listing_id, user)
+    """Return bookings for one property, newest request first."""
+    listing = owned_listing(db, listing_id, user, include_archived=True)
 
     query: dict = {"listing_id": listing["_id"]}
     if window is not None:
         start_text, end_text = window
-        # Half-open overlap: an existing stay that starts before the window but
-        # ends inside it must still be returned.
         query["check_in"] = {"$lt": end_text}
         query["check_out"] = {"$gt": start_text}
     if status is not None:
         query["status"] = status
+    if before:
+        cursor = _host_booking_or_404(db, listing, before)
+        query["$or"] = [
+            {"created_at": {"$lt": cursor["created_at"]}},
+            {"created_at": cursor["created_at"], "_id": {"$lt": cursor["_id"]}},
+        ]
 
     try:
         documents = list(
@@ -362,7 +341,7 @@ def list_host_blocked_dates(
     db: Database = Depends(get_database),
 ):
     """Return manual blocks for one property, in calendar order."""
-    listing = owned_listing(db, listing_id, user)
+    listing = owned_listing(db, listing_id, user, include_archived=True)
 
     query: dict = {"listing_id": listing["_id"]}
     if window is not None:
@@ -394,14 +373,7 @@ def create_host_blocked_date(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    """Create a manual block unless an active resource overlaps it.
-
-    The conflict check reuses the availability service, so the same half-open
-    rules that drive guest availability decide what a host may block. The block
-    guard is acquired before the source document is inserted, which closes the
-    check-then-insert race. Pending, rejected and cancelled bookings never
-    prevent a block.
-    """
+    """Create a manual block unless an active resource overlaps it."""
     listing = owned_listing(db, listing_id, user)
     _require_guards_ready(db)
 
@@ -423,8 +395,6 @@ def create_host_blocked_date(
             },
         )
 
-    # Generate the id before acquiring the guard so the deterministic guard id
-    # and the source document share it.
     block_id = ObjectId()
     block = BlockedDateDocument(
         id=block_id,
@@ -463,10 +433,11 @@ def create_host_blocked_date(
 
     try:
         db.blocked_dates.insert_one(document)
+        if not db.listings.find_one({"_id": listing["_id"], "archived": {"$ne": True}}, {"_id": 1}):
+            db.blocked_dates.delete_one({"_id": block_id})
+            release_guard(db, BLOCK, block_id)
+            raise HTTPException(status_code=409, detail="This stay is no longer available.")
     except PyMongoError as exc:
-        # The insert may have failed before or after reaching MongoDB. Release
-        # the guard only when the source is confirmed absent; otherwise keep it
-        # so an unknown state cannot expose the dates.
         try:
             if db.blocked_dates.find_one({"_id": block_id}, {"_id": 1}) is None:
                 release_guard(db, BLOCK, block_id)
@@ -485,23 +456,13 @@ def delete_host_blocked_date(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    """Remove one manual block so those nights become bookable again.
-
-    The source document is deleted first, then its guard is released. If the
-    release fails, the stale guard keeps blocking availability and the route
-    reports the cleanup failure. A retry removes a leftover guard even when the
-    source document is already gone.
-    """
+    """Remove one manual block so those nights become bookable again."""
     listing = owned_listing(db, listing_id, user)
 
     if not ObjectId.is_valid(block_id):
         raise HTTPException(status_code=404, detail="Blocked date not found")
 
     block_object_id = ObjectId(block_id)
-    # Ownership is already established by ``owned_listing``. The delete is
-    # scoped to the listing as well, so a block id from a different property
-    # can never be removed through this route. ``owner_id`` is not part of the
-    # filter because blocks created before this phase may not carry one.
     try:
         result = db.blocked_dates.delete_one(
             {
@@ -513,8 +474,6 @@ def delete_host_blocked_date(
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     if result.deleted_count == 0:
-        # The source may already have been deleted by an earlier attempt whose
-        # guard cleanup failed. Finish that cleanup for this listing only.
         try:
             leftover = db[GUARDS_COLLECTION].find_one(
                 {
@@ -525,6 +484,7 @@ def delete_host_blocked_date(
             )
             if leftover is not None:
                 release_guard(db, BLOCK, block_object_id)
+                return {"ok": True}
         except PyMongoError as exc:
             raise HTTPException(
                 status_code=503, detail="Database unavailable"
@@ -556,14 +516,7 @@ def accept_host_booking(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    """Confirm a pending booking and reject overlapping pending requests.
-
-    The booking guard is acquired before the conditional status change, so a
-    concurrent confirmation or manual block cannot claim the same nights. An
-    already-confirmed booking is treated as an idempotent retry: it keeps its
-    guard and finishes any pending-request cleanup without creating a second
-    reservation.
-    """
+    """Confirm a pending booking and reject overlapping pending requests."""
     listing = owned_listing(db, listing_id, user)
     booking = _host_booking_or_404(db, listing, booking_id)
     _require_guards_ready(db)
@@ -572,44 +525,14 @@ def accept_host_booking(
     now = utc_now()
     status = booking.get("status")
 
-    if status == "confirmed":
-        try:
-            acquire_guard(
-                db,
-                listing["_id"],
-                BOOKING,
-                booking_object_id,
-                booking["check_in"],
-                booking["check_out"],
-            )
-        except AvailabilityConflict:
-            _raise_conflict(
-                db,
-                listing["_id"],
-                booking["check_in"],
-                booking["check_out"],
-                "Those dates are not available",
-                exclude_booking_id=booking_object_id,
-            )
-        except GuardIntegrityError as exc:
-            raise HTTPException(
-                status_code=503, detail="Availability data is inconsistent"
-            ) from exc
-        except PyMongoError as exc:
-            raise HTTPException(
-                status_code=503, detail="Database unavailable"
-            ) from exc
-
-        try:
-            _reject_overlapping_pending(db, listing["_id"], booking, now)
-        except PyMongoError as exc:
-            raise HTTPException(
-                status_code=503, detail="Database unavailable"
-            ) from exc
-        return _reload_host_booking(db, booking_object_id)
-
-    if status != "pending":
+    if status not in {"pending", "confirmed"}:
         raise HTTPException(status_code=409, detail="Booking is no longer pending")
+    if status == "pending":
+        if booking["check_in"] < booking_dates.booking_today().isoformat():
+            raise HTTPException(status_code=409, detail="The check-in date has passed.")
+        capacity = listing.get("max_guests")
+        if capacity is not None and (isinstance(capacity, bool) or not isinstance(capacity, int) or booking["guests"] > capacity):
+            raise HTTPException(status_code=409, detail="This request exceeds the current guest limit.")
 
     try:
         availability = check_availability(
@@ -664,10 +587,8 @@ def accept_host_booking(
             {
                 "_id": booking_object_id,
                 "listing_id": listing["_id"],
-                # A concurrent accept of the same booking may have confirmed it
-                # after this request read it as pending. Treat that as an
-                # idempotent retry instead of releasing the shared guard.
-                "status": {"$in": ["pending", "confirmed"]},
+                # Only the winner changes the timestamp. Retries verify the current state below.
+                "status": "pending",
             },
             {
                 "$set": {
@@ -678,8 +599,6 @@ def accept_host_booking(
             },
         )
     except PyMongoError as exc:
-        # The driver error may have happened after MongoDB applied the update.
-        # Keep the guard (fail closed) so an unknown state cannot expose dates.
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     if result.modified_count == 0:
@@ -700,8 +619,6 @@ def accept_host_booking(
             raise HTTPException(status_code=404, detail="Booking not found")
 
         if current.get("status") != "confirmed":
-            # A concurrent reject or cancel won. The booking is inactive, so
-            # releasing this request's guard is safe.
             _release_booking_guard(
                 db,
                 booking_object_id,
@@ -714,11 +631,15 @@ def accept_host_booking(
     try:
         _reject_overlapping_pending(db, listing["_id"], booking, now)
     except PyMongoError as exc:
-        # The confirmation succeeded and its guard is held. A retry will finish
-        # the pending-request cleanup.
-        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Booking confirmed. Cleanup of overlapping requests failed. Retry acceptance.",
+        ) from exc
 
-    return _reload_host_booking(db, booking_object_id)
+    confirmed = _reload_host_booking(db, booking_object_id)
+    if confirmed["status"] != "confirmed":
+        raise HTTPException(status_code=409, detail="Booking is no longer confirmed.")
+    return confirmed
 
 
 @router.post(
@@ -803,8 +724,6 @@ def reject_host_booking(
             status_code=409, detail="Booking is no longer pending"
         )
 
-    # The source is now inactive, so releasing its guard cannot expose an
-    # active reservation.
     _release_booking_guard(
         db,
         booking_object_id,
@@ -824,12 +743,7 @@ def cancel_host_booking(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    """Cancel a confirmed booking owned by this host.
-
-    Pending bookings must be rejected instead. Rejected bookings are terminal.
-    An already-cancelled booking is treated as an idempotent retry so a failed
-    guard cleanup can be finished.
-    """
+    """Cancel a confirmed booking owned by this host."""
     listing = owned_listing(db, listing_id, user)
     booking = _host_booking_or_404(db, listing, booking_id)
 
@@ -850,6 +764,9 @@ def cancel_host_booking(
             status_code=409,
             detail="Pending bookings must be rejected, not cancelled",
         )
+
+    if status == "confirmed" and booking["check_out"] <= booking_dates.booking_today().isoformat():
+        raise HTTPException(status_code=409, detail="Completed stays cannot be cancelled.")
 
     if status != "confirmed":
         raise HTTPException(

@@ -27,8 +27,6 @@ test-results/
 
 # Development material kept outside the public repository
 docs/
-backend/tests/
-backend/scripts/
 backend/static/
 eazyinvite_brand_assets/
 demo_data/

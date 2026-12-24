@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from pymongo.database import Database
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from .auth import get_current_user, require_trusted_origin
 from .database import get_database
@@ -20,7 +20,7 @@ def _listing_or_404(db: Database, listing_id: str) -> dict:
         raise HTTPException(status_code=400, detail="Invalid listing id")
 
     try:
-        listing = db.listings.find_one({"_id": ObjectId(listing_id)})
+        listing = db.listings.find_one({"_id": ObjectId(listing_id), "archived": {"$ne": True}})
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -30,8 +30,6 @@ def _listing_or_404(db: Database, listing_id: str) -> dict:
 
 
 def _public_review(document: dict, authors: dict) -> dict:
-    # Historical reviews may be incomplete. Report missing or malformed values
-    # as null rather than inventing a rating or comment.
     rating = document.get("rating")
     if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5:
         rating = None
@@ -72,11 +70,7 @@ def _public_review(document: dict, authors: dict) -> dict:
 def _author_review(
     db: Database, listing_id: str, review_id: str, user: dict
 ) -> tuple[dict, dict]:
-    """Return the listing and a review the user wrote on that listing.
-
-    A review that exists on another listing, is missing, or belongs to another
-    user is reported as not found so the API does not disclose it.
-    """
+    """Return the listing and a review the user wrote on that listing."""
     listing = _listing_or_404(db, listing_id)
 
     review_object_id = ObjectId(review_id) if ObjectId.is_valid(review_id) else None
@@ -137,8 +131,6 @@ def list_reviews(listing_id: str, db: Database = Depends(get_database)):
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
-    # Follow the listing's reference order and skip references whose review no
-    # longer exists.
     return [
         _public_review(reviews[review_id], authors)
         for review_id in review_ids
@@ -156,7 +148,15 @@ def create_review(
 ):
     listing = _listing_or_404(db, listing_id)
 
+    if listing.get("owner") == user["_id"]:
+        raise HTTPException(status_code=409, detail="Hosts cannot review their own listing.")
+    duplicate = "You already reviewed this stay. Edit your existing review."
+    # Legacy reviews only have the listing's reference array.
+    if db.reviews.find_one({"_id": {"$in": listing.get("review") or []}, "author": user["_id"]}):
+        raise HTTPException(status_code=409, detail=duplicate)
+
     document = {
+        "listing_id": listing["_id"],
         "rating": payload.rating,
         "comment": payload.comment,
         "createdAt": datetime.now(timezone.utc),
@@ -167,13 +167,19 @@ def create_review(
 
     try:
         result = db.reviews.insert_one(document)
+    except DuplicateKeyError as exc:
+        raise HTTPException(status_code=409, detail=duplicate) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
     try:
-        db.listings.update_one(
-            {"_id": listing["_id"]}, {"$push": {"review": result.inserted_id}}
+        linked = db.listings.update_one(
+            {"_id": listing["_id"], "archived": {"$ne": True}},
+            {"$push": {"review": result.inserted_id}},
         )
+        if not linked.matched_count:
+            db.reviews.delete_one({"_id": result.inserted_id})
+            raise HTTPException(status_code=404, detail="Listing not found")
     except PyMongoError as exc:
         # Keep the review collection consistent if the reference cannot be added.
         try:
@@ -232,8 +238,6 @@ def delete_review(
     listing, review = _author_review(db, listing_id, review_id, user)
 
     try:
-        # The listing filter keeps the reference removal tied to the listing
-        # that actually contains this review.
         db.listings.update_one(
             {"_id": listing["_id"], "review": review["_id"]},
             {"$pull": {"review": review["_id"]}},

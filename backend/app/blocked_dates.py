@@ -31,8 +31,6 @@ class BlockedDateDocument(BlockedDateRange):
         populate_by_name=True,
     )
 
-    # MongoDB assigns ``_id`` on insert. The alias keeps the stored field name
-    # exact while letting Python code use ``id``.
     id: ObjectIdField | None = Field(default=None, alias="_id")
 
     listing_id: ObjectIdField

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -8,12 +9,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
 def environment() -> str:
-    """Return the runtime environment, which must be set explicitly.
-
-    Development is the default so a local checkout works out of the box. A
-    deployment must set ``ENVIRONMENT=production``; otherwise the development
-    origin defaults apply and state-changing requests are rejected.
-    """
+    """Return the runtime environment, which must be set explicitly."""
     value = os.getenv("ENVIRONMENT", "development").strip().lower()
     if value not in {"development", "production"}:
         raise RuntimeError('ENVIRONMENT must be "development" or "production".')
@@ -32,6 +28,8 @@ def database_url() -> str:
             "ATLAS_DB_URL is not set. Copy backend/.env.example to backend/.env "
             "and provide a MongoDB connection string that includes the database name."
         )
+    if not urlsplit(url).path.strip("/"):
+        raise RuntimeError("ATLAS_DB_URL must include a database name.")
     return url
 
 
@@ -47,11 +45,7 @@ def auth_jwt_secret() -> str:
 
 
 def auth_cookie_secure() -> bool:
-    """Return whether auth cookies require HTTPS.
-
-    Production always uses Secure cookies so a missing environment variable
-    cannot silently send an authentication cookie over plain HTTP.
-    """
+    """Return whether auth cookies require HTTPS."""
     if is_production():
         return True
     return os.getenv("AUTH_COOKIE_SECURE", "false").strip().lower() in {
@@ -107,11 +101,7 @@ def gemini_timeout_seconds() -> float:
 
 
 def auth_allowed_origins() -> set[str]:
-    """Return the browser origins allowed to make state-changing auth requests.
-
-    Production deployments must list their origins explicitly; there is no
-    localhost fallback. An empty set denies every state-changing request.
-    """
+    """Return the browser origins allowed to make state-changing auth requests."""
     raw = os.getenv("AUTH_ALLOWED_ORIGINS", "").strip()
     if not raw:
         if is_production():
@@ -123,12 +113,7 @@ def auth_allowed_origins() -> set[str]:
 
 
 def validate_config() -> None:
-    """Fail fast when required or unsafe configuration would reach production.
-
-    Called once during application startup. Optional providers (Gemini,
-    Cloudinary, MapTiler) are not required: the API stays usable without them
-    and the related features report themselves as unavailable.
-    """
+    """Fail fast when required or unsafe configuration would reach production."""
     database_url()
     auth_jwt_secret()
     origins = auth_allowed_origins()

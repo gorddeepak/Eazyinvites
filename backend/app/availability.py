@@ -1,9 +1,4 @@
-"""Listing availability service and public availability API.
-
-Confirmed bookings, manual blocks, and active guards all block dates using
-half-open intervals. Pending, rejected, and cancelled bookings never do. A read
-is advisory; write-time protection lives in ``app.availability_guards``.
-"""
+"""Listing availability service and public availability API."""
 
 from datetime import date, timedelta
 from typing import Annotated
@@ -34,6 +29,25 @@ def _validated_window(
     return window.check_in, window.check_out
 
 
+def unavailable_listing_ids(db: Database, ids: list[ObjectId], start: date, end: date) -> set:
+    """Batch the three public conflict checks without loading private documents."""
+    scope = {"listing_id": {"$in": ids}}
+    before = {"$lt": end.isoformat()}
+    after = {"$gt": start.isoformat()}
+    queries = (
+        (db.bookings, {"status": "confirmed", "check_in": before, "check_out": after}),
+        (db.blocked_dates, {"start_date": before, "end_date": after}),
+        (db[GUARDS_COLLECTION], {"occupied_dates": {"$elemMatch": {
+            "$gte": start.isoformat(), "$lt": end.isoformat()
+        }}}),
+    )
+    return {
+        row["listing_id"]
+        for collection, query in queries
+        for row in collection.find({**scope, **query}, {"_id": 0, "listing_id": 1})
+    }
+
+
 def unavailable_ranges(
     db: Database,
     listing_id: ObjectId,
@@ -41,17 +55,7 @@ def unavailable_ranges(
     end_date: date | str,
     exclude_booking_id: ObjectId | None = None,
 ) -> list[UnavailableRange]:
-    """Return public unavailable ranges that overlap ``[start_date, end_date)``.
-
-    Confirmed bookings, manual blocks and availability guards are included. A
-    guard and its source record describe the same range, so the result is
-    de-duplicated by range and status. Each result keeps the stored range
-    boundaries; it is not clipped to the requested window.
-
-    ``exclude_booking_id`` ignores that booking's confirmed record and guard.
-    Confirming a booking uses it so an idempotent retry does not treat its own
-    reservation as a foreign conflict.
-    """
+    """Return public unavailable ranges that overlap [start_date, end_date)."""
     window_start, window_end = _validated_window(start_date, end_date)
     start_text = window_start.isoformat()
     end_text = window_end.isoformat()
@@ -63,8 +67,6 @@ def unavailable_ranges(
             first = date.fromisoformat(str(start))
             last = date.fromisoformat(str(end))
         except ValueError:
-            # Stored records are validated on write; malformed legacy values
-            # must not break the whole availability response.
             return
         ranges.setdefault(
             (first, last, status),
@@ -74,8 +76,6 @@ def unavailable_ranges(
     booking_query: dict = {
         "listing_id": listing_id,
         "status": "confirmed",
-        # Half-open overlap: existing_start < requested_end and
-        # existing_end > requested_start.
         "check_in": {"$lt": end_text},
         "check_out": {"$gt": start_text},
     }
@@ -97,9 +97,6 @@ def unavailable_ranges(
     ):
         add_range(document["start_date"], document["end_date"], "blocked")
 
-    # A guard may exist before its source record becomes active, or after a
-    # failed cleanup. Treat its claim as active until reconciliation proves
-    # otherwise. Guard ids and other internal fields are never returned.
     guard_query: dict = {
         "listing_id": listing_id,
         "occupied_dates": {"$elemMatch": {"$gte": start_text, "$lt": end_text}},
@@ -167,14 +164,7 @@ def check_availability(
     check_out: date | str,
     exclude_booking_id: ObjectId | None = None,
 ) -> AvailabilityCheck:
-    """Check a requested stay against confirmed bookings and manual blocks.
-
-    The requested range is validated with the shared booking date contract. A
-    successful result is advisory only; it does not reserve the dates.
-
-    ``exclude_booking_id`` is used when confirming a booking so its own guard
-    and confirmed record are not reported as a conflict.
-    """
+    """Check a requested stay against confirmed bookings and manual blocks."""
     conflicts = unavailable_ranges(
         db,
         listing_id,
@@ -196,7 +186,7 @@ def get_listing_availability(
 
     listing_object_id = ObjectId(listing_id)
     try:
-        listing = db.listings.find_one({"_id": listing_object_id}, {"_id": 1})
+        listing = db.listings.find_one({"_id": listing_object_id, "archived": {"$ne": True}}, {"_id": 1})
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 

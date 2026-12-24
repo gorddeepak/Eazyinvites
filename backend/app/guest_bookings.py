@@ -1,26 +1,18 @@
-"""Guest booking APIs.
-
-The server derives the guest from the session, the owner from the listing, and
-the price from the listing snapshot. New bookings are ``pending`` and ``unpaid``
-and do not reserve dates. Cancellation deactivates the booking before releasing
-its guard, so interrupted cleanup fails closed.
-"""
-
-from datetime import datetime, timezone
+"""Guest booking APIs."""
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from pymongo import DESCENDING
 from pymongo.database import Database
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from . import images
+from . import booking_dates, images
 from .auth import get_current_user, require_trusted_origin
 from .availability import check_availability
 from .availability_guards import BOOKING, release_guard
 from .bookings import BookingDocument, GuestSnapshot
 from .database import get_database
-from .documents import utc_now
+from .documents import as_utc, utc_now
 from .schemas import BookingCreateRequest, BookingPublic
 
 router = APIRouter(tags=["bookings"])
@@ -28,6 +20,7 @@ router = APIRouter(tags=["bookings"])
 # Only these fields are needed to build a public booking response.
 BOOKING_PUBLIC_FIELDS = {
     "listing_id": 1,
+    "listing_title": 1,
     "check_in": 1,
     "check_out": 1,
     "total_nights": 1,
@@ -43,18 +36,12 @@ BOOKING_PUBLIC_FIELDS = {
 LISTING_PUBLIC_FIELDS = {"title": 1, "image": 1, "images.url": 1}
 
 
-def _utc(value: datetime) -> datetime:
-    # PyMongo reads BSON datetimes back as naive UTC; add the timezone so
-    # responses always serialise with an explicit UTC offset.
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-
-
 def _public_booking(document: dict, listing: dict | None) -> dict:
     listing = listing or {}
     return {
         "id": str(document["_id"]),
         "listing_id": str(document["listing_id"]),
-        "listing_title": listing.get("title"),
+        "listing_title": listing.get("title") or document.get("listing_title"),
         "listing_image_url": images.cover_image_url(listing),
         "check_in": document["check_in"],
         "check_out": document["check_out"],
@@ -65,7 +52,7 @@ def _public_booking(document: dict, listing: dict | None) -> dict:
         "currency": document["currency"],
         "status": document["status"],
         "payment_status": document["payment_status"],
-        "created_at": _utc(document["created_at"]),
+        "created_at": as_utc(document["created_at"]),
     }
 
 
@@ -134,10 +121,35 @@ def create_booking(
     if not ObjectId.is_valid(listing_id):
         raise HTTPException(status_code=400, detail="Invalid listing id")
 
+    def previous_request():
+        prior = db.bookings.find_one({"guest_id": user["_id"], "request_id": payload.request_id})
+        if prior is None:
+            return None
+        if (
+            prior["listing_id"] != ObjectId(listing_id)
+            or prior["check_in"] != payload.check_in.isoformat()
+            or prior["check_out"] != payload.check_out.isoformat()
+            or prior["guests"] != payload.guests
+            or prior["guest"]["phone"] != payload.guest_phone
+            or prior["guest"].get("message") != payload.guest_message
+        ):
+            raise HTTPException(status_code=409, detail="Request ID already used.")
+        return _booking_response(db, prior["_id"])
+
+    if payload.request_id:
+        prior = previous_request()
+        if prior:
+            return prior
+
+    if payload.check_in < booking_dates.booking_today():
+        raise HTTPException(
+            status_code=422, detail="Choose dates from today onwards (India time)."
+        )
+
     listing_object_id = ObjectId(listing_id)
     try:
         listing = db.listings.find_one(
-            {"_id": listing_object_id},
+            {"_id": listing_object_id, "archived": {"$ne": True}},
             {**LISTING_PUBLIC_FIELDS, "price": 1, "owner": 1, "max_guests": 1},
         )
     except PyMongoError as exc:
@@ -152,15 +164,15 @@ def create_booking(
             status_code=409, detail="Listing cannot accept bookings"
         )
 
+    if owner_id == user["_id"]:
+        raise HTTPException(status_code=409, detail="You cannot book your own stay.")
+
     price = listing.get("price")
     if isinstance(price, bool) or not isinstance(price, int) or price < 0:
         raise HTTPException(
             status_code=409, detail="Listing price is not available"
         )
 
-    # A missing or malformed maximum must never become an unlimited booking
-    # capacity. The listing stays publicly visible, but requests are refused
-    # until the host supplies a real guest limit.
     max_guests = listing.get("max_guests")
     capacity_known = (
         not isinstance(max_guests, bool)
@@ -223,9 +235,30 @@ def create_booking(
         price_per_night=price,
     )
     document = booking.to_document()
+    document["listing_title"] = listing.get("title")
+    if payload.request_id:
+        document["request_id"] = payload.request_id
 
     try:
         result = db.bookings.insert_one(document)
+        # A host may retire the listing while this request is being prepared.
+        if not db.listings.find_one({"_id": listing_object_id, "archived": {"$ne": True}}, {"_id": 1}):
+            db.bookings.delete_one({"_id": result.inserted_id, "status": "pending"})
+            raise HTTPException(status_code=409, detail="This stay is no longer available.")
+        # An accept may have finished its overlapping-request cleanup before our insert.
+        if not check_availability(db, listing_object_id, payload.check_in, payload.check_out,
+                                  exclude_booking_id=result.inserted_id).available:
+            db.bookings.update_one(
+                {"_id": result.inserted_id, "status": "pending"},
+                {"$set": {"status": "rejected", "responded_at": utc_now(), "updated_at": utc_now()}},
+            )
+            raise HTTPException(status_code=409, detail="Those dates are no longer available.")
+    except DuplicateKeyError:
+        if payload.request_id:
+            prior = previous_request()
+            if prior:
+                return prior
+        raise
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -292,13 +325,7 @@ def cancel_my_booking(
     db: Database = Depends(get_database),
     _: None = Depends(require_trusted_origin),
 ):
-    """Cancel the authenticated guest's pending or confirmed booking.
-
-    The booking becomes inactive before its availability guard is released.
-    Already-cancelled requests are idempotent and also finish any leftover
-    guard cleanup. Rejected bookings are terminal and cannot be cancelled
-    through this endpoint. Payment status is never changed.
-    """
+    """Cancel the authenticated guest's pending or confirmed booking."""
     if not ObjectId.is_valid(booking_id):
         raise HTTPException(status_code=404, detail="Booking not found")
 
@@ -318,6 +345,9 @@ def cancel_my_booking(
     if status == "cancelled":
         _release_cancelled_guard(db, booking_object_id)
         return _booking_response(db, booking_object_id)
+
+    if status == "confirmed" and document["check_out"] <= booking_dates.booking_today().isoformat():
+        raise HTTPException(status_code=409, detail="Completed stays cannot be cancelled.")
 
     if status == "rejected":
         raise HTTPException(
@@ -367,7 +397,5 @@ def cancel_my_booking(
             status_code=409, detail="Booking cannot be cancelled"
         )
 
-    # The source is inactive now, so releasing the guard cannot expose an
-    # active stay.
     _release_cancelled_guard(db, booking_object_id)
     return _booking_response(db, booking_object_id)

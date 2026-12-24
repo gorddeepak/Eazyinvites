@@ -8,8 +8,9 @@ from pymongo.errors import PyMongoError
 from slowapi.errors import RateLimitExceeded
 
 from . import database, indexes
-from .ai import router as ai_router
+from .ai import CHAT_MAX_REQUEST_BYTES, router as ai_router
 from .auth import limiter, router as auth_router
+from .availability_guards import GuardMigrationIncomplete, require_guard_migration
 from .availability import router as availability_router
 from .config import auth_allowed_origins, maptiler_api_key, validate_config
 from .guest_bookings import router as guest_bookings_router
@@ -18,18 +19,13 @@ from .listings import router as listings_router
 from .reviews import router as reviews_router
 from .uploads import router as uploads_router
 
-# The single-prompt AI endpoints accept small JSON bodies. Chat carries a short
-# conversation, so it gets a larger but still bounded cap.
 AI_MAX_REQUEST_BYTES = 16 * 1024
-CHAT_MAX_REQUEST_BYTES = 64 * 1024
 AI_BODY_LIMITS = {
-    "/api/ai/generate-description": AI_MAX_REQUEST_BYTES,
+    "/api/ai/generate-description": 32 * 1024,
     "/api/listings/ai-search": AI_MAX_REQUEST_BYTES,
     "/api/ai/chat": CHAT_MAX_REQUEST_BYTES,
 }
 
-# The frontend is a separate origin in production. Reuse AUTH_ALLOWED_ORIGINS so
-# CORS and the trusted-origin auth check cannot drift apart.
 CORS_ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 CORS_ALLOWED_HEADERS = ["Content-Type"]
 
@@ -40,12 +36,7 @@ async def _reject(scope, receive, send, status_code: int, detail: str) -> None:
 
 
 class RequestBodyLimitMiddleware:
-    """Reject oversized request bodies before the application parses them.
-
-    FastAPI reads and parses JSON bodies itself, so the limit has to be applied
-    to the raw stream. Each body is buffered up to its limit and then replayed
-    to the app, which also bounds chunked requests that have no Content-Length.
-    """
+    """Reject oversized request bodies before the application parses them."""
 
     def __init__(self, app, limits: dict[str, int]):
         self.app = app
@@ -107,8 +98,6 @@ def _rate_limit_exceeded(_request: Request, _exc: RateLimitExceeded):
 
 
 def _validation_failed(_request: Request, exc: RequestValidationError):
-    # Do not echo submitted values: a validation error can otherwise include
-    # a password from the request body.
     errors = [
         {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
         for error in exc.errors()
@@ -119,8 +108,6 @@ def _validation_failed(_request: Request, exc: RequestValidationError):
 app = FastAPI(title="EazyInvites API", version="0.6.0", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_middleware(RequestBodyLimitMiddleware, limits=AI_BODY_LIMITS)
-# Add CORS last so it wraps body-limit and error responses too. It also answers
-# preflight OPTIONS requests before they reach the routes.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=sorted(auth_allowed_origins()),
@@ -129,6 +116,11 @@ app.add_middleware(
     allow_headers=CORS_ALLOWED_HEADERS,
     max_age=600,
 )
+@app.exception_handler(PyMongoError)
+async def database_unavailable(_request: Request, _error: PyMongoError):
+    return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
+
+
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded)
 app.add_exception_handler(RequestValidationError, _validation_failed)
 app.include_router(listings_router, prefix="/api")
@@ -143,11 +135,7 @@ app.include_router(uploads_router, prefix="/api")
 
 @app.get("/api/config")
 def client_config():
-    """Public browser configuration.
-
-    MapTiler browser keys are public and origin-restricted in the MapTiler
-    dashboard. No Cloudinary credentials or other secrets are returned.
-    """
+    """Public browser configuration."""
     return {"maptiler_key": maptiler_api_key() or None}
 
 
@@ -168,9 +156,12 @@ def liveness():
 
 @app.get("/api/health/ready")
 def readiness():
-    """Report whether the API can serve requests, including its database."""
+    """Verify that reservation writes are enabled as well as database access."""
     try:
         database.ping()
+        require_guard_migration(database.get_database())
+    except GuardMigrationIncomplete as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
     return {"status": "ok"}
